@@ -210,18 +210,20 @@ jobs:
           grep -c '^@@' target/linux/rockchip/patches-6.12/030-03-v6.15-irqchip-gic-v3-Add-Rockchip-3568002-erratum-workaround.patch
           df -hT
           make -j"$(( $(nproc) + 1 ))" 2>&1 | tee build.log || {
-            echo "::warning::并行编译失败，单线程 V=s 复现以保留完整错误"
+            echo "::warning::并行编译失败，单线程 V=s 完整复现以确认是否真实错误"
             fail_line="$(grep -m1 'ERROR: .* failed to build' build.log || true)"
-            fail="$(printf '%s' "$fail_line" | sed -n 's/.*ERROR: \([^ ]*\).*/\1/p')"
-            if [ -n "$fail" ]; then
-              case "$fail" in
-                target/linux*) echo ">>> 内核/镜像阶段失败：$fail"; make -j1 V=s "target/linux/compile" 2>&1 | tail -300 || true ;;
-                *) make -j1 V=s "$fail/compile" 2>&1 | tail -300 || true ;;
-              esac
+            echo ">>> 并行失败行: ${fail_line:-<无>}"
+            # 单线程完整复现整个 world（含 install/镜像阶段），以真实退出码为准：
+            # 复现成功 => 并行阶段是偶发竞态（本次 its 已根治），放行继续；
+            # 复现失败 => 真错误，日志完整保留，随退出码失败。
+            # 用 if 包裹避免 GitHub Actions 默认 -e + pipefail 在复现失败时提前退出。
+            if make -j1 V=s 2>&1 | tee build-serial.log; then
+              echo "::notice::单线程复现成功，并行失败为偶发竞态，继续"
             else
-              make -j1 V=s 2>&1 | tail -300 || true
+              echo "::error::单线程复现仍失败，真实错误见 build-serial.log"
+              tail -300 build-serial.log
+              exit 1
             fi
-            exit 1
           }
           df -hT
 
