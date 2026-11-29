@@ -210,6 +210,15 @@ jobs:
             target/linux/rockchip/patches-6.12/023-0[12]-v6.15-arm64-dts-rockchip-rk356x-*.patch \
             target/linux/rockchip/patches-6.12/110-arm64-rk3568-update-gicv3-its-and-pci-msi-map.patch \
             target/linux/rockchip/patches-6.12/112-arm64-dts-rockchip-rk3568-Add-xpcs-support.patch
+          # 遗留根治：802（hwrng）/801/800 等补丁内容里引用 rk356x-base.dtsi，
+          # 6.12.118 原生内核无此文件（是 6.13+ 才拆出的），打补丁时必然
+          # "can't find file to patch ... rk356x-base.dtsi" 导致内核 .prepared 失败。
+          # 这些补丁文件名不含 rk356x-base，上面的精确删除会漏网，故按内容删除。
+          # 放在 cp 之前：022/6.12.118 适配版 xpcs 此时还在 devices 目录、且不含该引用，安全。
+          for p in $(grep -rl 'rk356x-base.dtsi' target/linux/rockchip/patches-6.12/ 2>/dev/null); do
+            echo ">> 删除引用 rk356x-base.dtsi 的补丁: $(basename "$p")"
+            rm -f "$p"
+          done
           cp -f devices/rockchip_armv8/kernel-patches/022-v6.15-irqchip-gic-v3-Add-Rockchip-3568002-erratum-workaround.patch \
             target/linux/rockchip/patches-6.12/030-03-v6.15-irqchip-gic-v3-Add-Rockchip-3568002-erratum-workaround.patch
           # 6.12.118 适配版 xpcs 节点补丁（打进 rk356x.dtsi，原生存在），供 photonicat DTS 的 &xpcs 引用。
