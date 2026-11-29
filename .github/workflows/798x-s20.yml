@@ -298,13 +298,20 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           tag="${{ steps.rel.outputs.tag }}"
-          gh release view "$tag" >/dev/null 2>&1 || exit 0
-          for a in $(gh release view "$tag" --json assets -q '.assets[].name'); do
-            case "$a" in
-              "${FIRMWARE_NAME}-${MAINLINE_VERSION}-"*|sha256sums.txt|sha256sums|profiles.json|config.buildinfo|feeds.buildinfo|*.manifest) continue ;;
+          api="https://api.github.com/repos/$GH_REPO/releases/tags/$tag"
+          assets=$(curl -sk -H "Authorization: token $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" "$api" \
+            | jq -r '.assets[]? | [.name, (.id|tostring)] | @tsv' || true)
+          while IFS=$'\t' read -r name id; do
+            [ -z "$name" ] && continue
+            case "$name" in
+              "${FIRMWARE_NAME}-${MAINLINE_VERSION}-"*|sha256sums.txt|sha256sums|profiles.json|config.buildinfo|feeds.buildinfo|*.manifest|mt798*) continue ;;
             esac
-            gh release delete-asset "$tag" "$a" -y || true
-          done
+            echo "::notice::删除旧命名资产 $name"
+            curl -sk -X DELETE -H "Authorization: token $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$GH_REPO/releases/assets/$id" >/dev/null || true
+          done <<< "$assets"
 
       - name: 发布 Release
         id: pub
