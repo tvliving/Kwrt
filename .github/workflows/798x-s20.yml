@@ -96,6 +96,7 @@ jobs:
           echo "---- S20 Device 定义 ----"
           grep -nE 'define Device/supergateway_s20' target/linux/mediatek/image/filogic.mk
           for d in mt7986a-supergateway-s20-common.dtsi \
+                   mt7986a-s20-2wan5lan-eth.dtsi \
                    mt7986a-supergateway-s20l.dts \
                    mt7986a-supergateway-s20m.dts \
                    mt7986a-supergateway-s20p.dts; do
