@@ -1,0 +1,288 @@
+# Kwrt S20 系列（S20L / S20M / S20P，MT7986A）固件构建
+# 机型来源：s9xxx/immortalwrt-mt798x-6.6 的 supergateway_s20l/m/p（用户仓库里的全套三机型），
+#           DTS + filogic.mk 定义移植到 25.12 内核；Kwrt/lede 原先只有 clx_s20l 单机型。
+# 定时：跟随本仓库惯例，北京时间每周一 08:30 = UTC 00:30（cron 30 0 * * 1）
+# 主题：luci-theme-vantage（已移除 argon）；iStore 软件中心 + 全量简体中文包 + 强制中文界面
+# Release：编译成功发布，tag = kwrt-798x-s20-<年-W周>
+name: 🛠️ Kwrt 798x S20 Series Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      make_release:
+        description: 编译完成后发布 Release
+        type: boolean
+        default: true
+  schedule:
+    - cron: '30 0 * * 1'
+permissions:
+  contents: write
+
+concurrency:
+  group: kwrt-798x-s20
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Shanghai
+  SLUG: s20
+  TAG_PREFIX: kwrt-798x-s20
+  DEVICES: supergateway_s20l supergateway_s20m supergateway_s20p
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+
+    steps:
+      - name: Checkout 构建配方
+        uses: actions/checkout@v4
+
+      - name: 获取日期
+        run: echo "DATE=$(date +%Y%m%d)" >> "$GITHUB_ENV"
+
+      - name: 释放磁盘空间
+        uses: coder-xiaomo/free-disk-space@main
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: 安装编译依赖
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo -E apt-get -qq update
+          sudo -E apt-get -qq install build-essential clang flex bison g++ gawk \
+            gcc-multilib g++-multilib gettext git libncurses5-dev libssl-dev \
+            python3-setuptools rsync swig unzip zlib1g-dev file wget dwarves \
+            llvm python3-pyelftools libpython3-dev aria2 jq ccache rename \
+            libelf-dev device-tree-compiler libgmp3-dev libmpc-dev
+          sudo timedatectl set-timezone "Asia/Shanghai"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config --global user.name "github-actions[bot]"
+
+      - name: 克隆 OpenWrt 源码（openwrt-25.12）
+        run: |
+          set -x
+          for i in 1 2 3; do \
+            git clone --depth 1 -b openwrt-25.12 https://github.com/openwrt/openwrt openwrt && break; \
+            echo "::warning::clone 第 $i 次失败，重试"; rm -rf openwrt; sleep 10; \
+          done
+          [ -d openwrt/.git ] || { echo "::error::上游源码克隆失败"; exit 1; }
+
+      - name: 注入 S20 设备包（DTS + filogic.mk）
+        run: |
+          python3 scripts/apply-pack.py openwrt "${SLUG}"
+          cd openwrt
+          echo "---- S20 DTS 落位 ----"
+          ls -l target/linux/mediatek/dts/ | grep -E 'supergateway-s20'
+          echo "---- S20 Device 定义 ----"
+          grep -nE 'define Device/supergateway_s20' target/linux/mediatek/image/filogic.mk
+          for d in mt7986a-supergateway-s20-common.dtsi \
+                   mt7986a-supergateway-s20l.dts \
+                   mt7986a-supergateway-s20m.dts \
+                   mt7986a-supergateway-s20p.dts; do
+            [ -f "target/linux/mediatek/dts/$d" ] || { echo "::error::DTS 缺失: $d"; exit 1; }
+          done
+          for d in $DEVICES; do
+            grep -q "define Device/$d" target/linux/mediatek/image/filogic.mk \
+              || { echo "::error::Device 定义缺失: $d"; exit 1; }
+          done
+
+      - name: 生成基础 .config
+        run: |
+          cd openwrt
+          {
+            echo 'CONFIG_TARGET_mediatek=y'
+            echo 'CONFIG_TARGET_mediatek_filogic=y'
+            cat ../devices-pack/"${SLUG}"/config.fragment
+          } > .config
+          echo "---- 基础配置 ----"; cat .config
+
+      - name: 主题 / iStore / 中文包
+        run: |
+          cd openwrt
+          # 主题 vantage + istore feed + 中文包基础配置（仓库统一脚本）
+          bash ../scripts/customize.sh .
+          # 树内 vendor iStore：feed 里的 luci-app-store 带 @(x86_64||aarch64) 架构约束，
+          # defconfig 阶段会被 kconfig 静默丢弃；必须删掉 feed 副本、只留树内这份并加断言
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          git clone -q --depth 1 --filter=blob:none --sparse \
+            https://github.com/kiddin9/op-packages.git "$tmp/repo"
+          git -C "$tmp/repo" sparse-checkout set luci-app-store taskd luci-lib-taskd luci-lib-xterm
+          for p in luci-app-store taskd luci-lib-taskd luci-lib-xterm; do
+            rm -rf "package/$p" "package/feeds/kiddin9/$p" "package/feeds/luci/$p" "package/feeds/istore/$p"
+            cp -a "$tmp/repo/$p" "package/$p"
+            [ -f "package/$p/Makefile" ] || { echo "::error::iStore 包缺失: $p"; exit 1; }
+          done
+          sed -i 's#@(x86_64||aarch64) ##' package/luci-app-store/Makefile
+          # iStore 界面中文化：store.lua 的 vue_lang() 回退按 LuCI 语言映射（zh* -> zh-cn）
+          fx=$(find "$GITHUB_WORKSPACE" -maxdepth 3 -name fix-istore-lang.sh 2>/dev/null | head -1)
+          if [ -n "$fx" ]; then bash "$fx" .; else echo "::warning::未找到 fix-istore-lang.sh，iStore 语言未处理"; fi
+          # 强制简体中文界面（不依赖浏览器 Accept-Language）
+          mkdir -p files/etc/uci-defaults
+          cat > files/etc/uci-defaults/zzz-zh-cn <<'UCIDEFAULT'
+          #!/bin/sh
+          uci -q set luci.main.lang='zh_cn'
+          uci -q set luci.languages.zh_cn='简体中文 (Simplified Chinese)'
+          uci -q commit luci
+          exit 0
+          UCIDEFAULT
+          chmod +x files/etc/uci-defaults/zzz-zh-cn
+          echo "✔ 主题 vantage + iStore 树内 vendor + 强制中文 uci-defaults 就绪"
+
+      - name: 校验机型与主题并 defconfig
+        run: |
+          cd openwrt
+          # 树内新增包必须让 package 元数据重新扫描，否则 luci-app-store 被静默丢弃
+          rm -f tmp/.packageinfo tmp/.config-package.in
+          echo 'CONFIG_LUCI_LANG_zh_Hans=y' >> .config
+          # VERSION_DIST 只有 IMAGEOPT/VERSIONOPT 全开时才不会被 defconfig 删掉
+          echo 'CONFIG_IMAGEOPT=y' >> .config
+          echo 'CONFIG_VERSIONOPT=y' >> .config
+          make defconfig
+          sed -i '/^CONFIG_VERSION_DIST=/d' .config
+          echo 'CONFIG_VERSION_DIST="Kwrt"' >> .config
+          grep -q '^CONFIG_VERSION_DIST="Kwrt"$' .config \
+            || { echo "::error::VERSION_DIST 未生效（期望 kwrt-* 产物名）"; exit 1; }
+          # 全量简体中文语言包
+          awk '/^[[:space:]]*config PACKAGE_luci-i18n-.+-zh-cn$/{print "CONFIG_"$2"=y"}' tmp/.config-package.in >> .config
+          {
+            echo "CONFIG_PACKAGE_luci-app-store=y"
+            echo "CONFIG_PACKAGE_luci-lib-taskd=y"
+            echo "CONFIG_PACKAGE_taskd=y"
+            echo "CONFIG_PACKAGE_luci-lua-runtime=y"
+            echo "CONFIG_PACKAGE_libuci-lua=y"
+            echo "CONFIG_PACKAGE_mount-utils=y"
+            echo "CONFIG_PACKAGE_luci-app-ttyd=y"
+            echo "CONFIG_PACKAGE_luci-i18n-base-zh-cn=y"
+            echo "CONFIG_PACKAGE_xz-utils=y"
+          } >> .config
+          make defconfig
+          echo "===== 启用的机型 ====="
+          grep -E '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y$' .config
+          for d in $DEVICES; do
+            grep -q "^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_${d}=y$" .config \
+              || { echo "::error::机型未生效: $d"; exit 1; }
+          done
+          grep -q '^CONFIG_TARGET_mediatek_filogic=y' .config || { echo "::error::target 未生效"; exit 1; }
+          grep -q '^CONFIG_PACKAGE_luci-theme-vantage=y$' .config || { echo "::error::vantage 主题未生效"; exit 1; }
+          if grep -q '^CONFIG_PACKAGE_luci-theme-argon=y$' .config; then echo "::error::argon 仍在配置中"; exit 1; fi
+          for s in luci-app-store luci-i18n-base-zh-cn; do
+            grep -qE "^CONFIG_PACKAGE_${s}=y$" .config || { echo "::error::${s} 未生效（iStore 或中文包会缺失）"; exit 1; }
+          done
+          n=$(grep -cE '^CONFIG_PACKAGE_luci-i18n-.+-zh-cn=y$' .config || true)
+          [ "$n" -ge 5 ] || { echo "::error::简体中文语言包数量异常：$n"; exit 1; }
+          echo "✔ iStore 已选入，简体中文语言包 $n 个，主题 vantage"
+
+      - name: 关闭 BTF（规避 tools/dwarves 构建失败）
+        run: |
+          cd openwrt
+          if grep -q '^CONFIG_KERNEL_DEBUG_INFO_BTF=y$' .config; then
+            sed -i 's/^CONFIG_KERNEL_DEBUG_INFO_BTF=y/# CONFIG_KERNEL_DEBUG_INFO_BTF is not set/' .config
+            echo "已关闭 CONFIG_KERNEL_DEBUG_INFO_BTF"
+          fi
+          make defconfig
+          grep -c 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' .config || true
+
+      - name: 编译固件
+        run: |
+          cd openwrt
+          set -o pipefail
+          rm -f build.log
+          if make -j"$(( $(nproc) + 1 ))" 2>&1 | tee build.log; then
+            echo "编译成功"
+          else
+            failed=$(grep -oE 'ERROR: (package|target)/[^ ]+ failed to build' build.log | awk '{print $2}' | sort -u || true)
+            echo "::warning::并行编译失败，失败单元: ${failed:-未识别}"
+            for u in $failed; do
+              case "$u" in
+                package/*) echo "::group::单包详查 $u"; make "$u/compile" V=s -j1 2>&1 | tail -120 || true; echo "::endgroup::" ;;
+              esac
+            done
+            echo "::group::target/linux 串行重跑"
+            make target/linux/install V=s 2>&1 | tail -150 || true
+            echo "::endgroup::"
+            echo "::error::编译失败，失败单元: ${failed:-未识别}"
+            exit 1
+          fi
+
+      - name: 上传编译日志（失败时）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-798x-s20
+          path: |
+            openwrt/build.log
+            openwrt/logs/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: 收集产物
+        id: collect
+        run: |
+          mkdir -p out
+          cp -f openwrt/bin/targets/mediatek/filogic/*sysupgrade* \
+                openwrt/bin/targets/mediatek/filogic/*.bin \
+                openwrt/bin/targets/mediatek/filogic/profiles.json \
+                openwrt/bin/targets/mediatek/filogic/sha256sums \
+                out/ 2>/dev/null || true
+          ls -lh out
+          miss=""
+          for d in $DEVICES; do
+            ls out/*"$d"*-sysupgrade.* >/dev/null 2>&1 || miss="$miss $d"
+          done
+          [ -z "$miss" ] || { echo "::error::以下机型缺 sysupgrade 产物：$miss"; ls out; exit 1; }
+          (cd out && sha256sum ./* > sha256sums.txt)
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kwrt-798x-s20
+          path: out/
+          retention-days: 14
+
+      - name: 计算发布标签
+        if: success()
+        id: rel
+        run: echo "tag=${TAG_PREFIX}-$(TZ=Asia/Shanghai date +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: 发布 Release
+        id: pub
+        continue-on-error: true
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.make_release != false }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.rel.outputs.tag }}
+          name: Kwrt S20 Series · ${{ steps.rel.outputs.tag }}
+          body: |
+            自动构建：Kwrt / S20 系列（S20L / S20M / S20P，MT7986A）
+            - 机型来源：s9xxx/immortalwrt-mt798x-6.6 的 supergateway_s20l/m/p 移植到 25.12
+            - 定时：北京时间每周一 08:30
+            - 主题：luci-theme-vantage（已移除 argon）
+            - 内置：iStore 软件中心 + 全量简体中文语言包 + 强制中文界面
+            - 运行记录：${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          files: out/*
+          fail_on_unmatched_files: false
+
+      - name: 重试上传 Release 资产（限流兜底）
+        if: ${{ steps.pub.outcome == 'failure' && !cancelled() }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          tag="${{ steps.rel.outputs.tag }}"
+          for i in 1 2 3 4 5; do
+            gh release view "$tag" > /dev/null 2>&1 || gh release create "$tag" --title "Kwrt S20 Series ($DATE)" --notes "见 Actions 运行记录 ${{ github.run_id }}" || true
+            if gh release upload "$tag" out/* --clobber; then echo ">>> 上传成功（第 $i 次）"; exit 0; fi
+            echo ">>> 第 $i 次失败，$((i*30)) 秒后重试"; sleep $((i*30))
+          done
+          echo "::error::Release 资产上传仍失败，产物已保留在 Actions artifact"
+          exit 1
