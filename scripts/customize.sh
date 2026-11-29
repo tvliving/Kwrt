@@ -147,8 +147,11 @@ echo "[ok] 使用标准 LuCI 首页（状态-概览），不引入 quickstart"
 # 7.2 vantage 左侧是图标栏（rail），默认收起、点「Expand navigation」才展开，
 #     状态存在 localStorage 的 vantage.rail。这里把默认值改成展开（pinned）；
 #     用户手动收起时写 'unpinned'，仍然用户偏好优先。
-VUT=package/luci-theme-vantage/ucode/template/themes/vantage/header.ut
-VMJ=package/luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
+# 动态定位 vantage 主题文件：anothaDev 仓库 clone 后多一层同名子目录
+VUT=$(find package/luci-theme-vantage -path "*/ucode/template/themes/vantage/header.ut" 2>/dev/null | head -1)
+VMJ=$(find package/luci-theme-vantage -path "*/htdocs/luci-static/resources/menu-vantage.js" 2>/dev/null | head -1)
+[ -n "$VUT" ] || VUT=package/luci-theme-vantage/ucode/template/themes/vantage/header.ut
+[ -n "$VMJ" ] || VMJ=package/luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js
 python3 - "$VUT" "$VMJ" <<'PY'
 import io
 import sys
