@@ -24,6 +24,8 @@ concurrency:
 
 env:
   TZ: Asia/Shanghai
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 8G
   SLUG: s20
   TAG_PREFIX: kwrt-798x-s20
   FIRMWARE_NAME: kwrt
