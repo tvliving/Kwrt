@@ -65,6 +65,15 @@ jobs:
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config --global user.name "github-actions[bot]"
 
+      - name: 恢复 ccache 缓存（加速重复编译）
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-kwrt-798x-s20-${{ github.run_id }}
+          restore-keys: |
+            ccache-kwrt-798x-s20-
+            ccache-filogic-
+
       - name: 克隆 OpenWrt 源码（openwrt-25.12）
         run: |
           set -x
@@ -141,6 +150,7 @@ jobs:
           cd openwrt
           # 树内新增包必须让 package 元数据重新扫描，否则 luci-app-store 被静默丢弃
           rm -f tmp/.packageinfo tmp/.config-package.in
+          echo 'CONFIG_CCACHE=y' >> .config
           echo 'CONFIG_LUCI_LANG_zh_Hans=y' >> .config
           # VERSION_DIST 只有 IMAGEOPT/VERSIONOPT 全开时才不会被 defconfig 删掉
           echo 'CONFIG_IMAGEOPT=y' >> .config
@@ -194,8 +204,14 @@ jobs:
         run: |
           cd openwrt
           set -o pipefail
+          export CCACHE_DIR CCACHE_MAXSIZE CCACHE_COMPRESS=1 CCACHE_NOHASHDIR=1
+          mkdir -p "$CCACHE_DIR"
+          ccache -z 2>/dev/null || true
           rm -f build.log
-          if make -j"$(( $(nproc) + 1 ))" 2>&1 | tee build.log; then
+          NPROC=$(nproc)
+          JOBS=$(( NPROC * 2 + 2 ))
+          echo ">>> CPU $NPROC 核，编译并行度 $JOBS"
+          if make -j"$JOBS" 2>&1 | tee build.log; then
             echo "编译成功"
           else
             failed=$(grep -oE 'ERROR: (package|target)/[^ ]+ failed to build' build.log | awk '{print $2}' | sort -u || true)
