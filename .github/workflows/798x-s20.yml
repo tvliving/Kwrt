@@ -121,6 +121,52 @@ jobs:
           cd openwrt
           # 主题 vantage + istore feed + 中文包基础配置（仓库统一脚本）
           bash ../scripts/customize.sh .
+          # 用户要求：后台地址使用源码默认，不锁定 192.168.110.1
+          rm -f files/etc/uci-defaults/98-lan-ip
+          # 首页：强制「状态-概览」为 firstchild（原 override 排除 dashboard 后没有首页）
+          mkdir -p files/usr/share/luci/menu.d
+          cat > files/usr/share/luci/menu.d/zzz-s20-homepage.json <<'JSON'
+          {
+            "admin/status": {
+              "firstchild": "admin/status/overview"
+            }
+          }
+          JSON
+          # 侧边栏默认展开（幂等；customize.sh 替换未命中时兜底）
+          python3 - <<'PY'
+          import glob, io
+          HUT = [
+              'package/luci-theme-vantage/ucode/template/themes/vantage/header.ut',
+              'feeds/luci/themes/luci-theme-vantage/ucode/template/themes/vantage/header.ut',
+          ]
+          VMJ = [
+              'package/luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js',
+              'feeds/luci/themes/luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js',
+          ]
+          for pat in HUT:
+              for p in glob.glob(pat):
+                  try:
+                      s = io.open(p, encoding='utf-8').read()
+                  except IOError:
+                      continue
+                  o = s
+                  s = s.replace("localStorage.getItem('vantage.rail') || ''", "localStorage.getItem('vantage.rail') || 'pinned'")
+                  s = s.replace("if (rail === 'pinned') r.setAttribute('data-rail', 'pinned');", "if (rail !== 'unpinned') r.setAttribute('data-rail', 'pinned');")
+                  if s != o:
+                      io.open(p, 'w', encoding='utf-8', newline='\n').write(s)
+                      print('[ok] sidebar default pinned:', p)
+          for pat in VMJ:
+              for p in glob.glob(pat):
+                  try:
+                      s = io.open(p, encoding='utf-8').read()
+                  except IOError:
+                      continue
+                  o = s
+                  s = s.replace("storageSet(RAIL_KEY, pinned ? null : 'pinned');", "storageSet(RAIL_KEY, pinned ? 'unpinned' : 'pinned');")
+                  if s != o:
+                      io.open(p, 'w', encoding='utf-8', newline='\n').write(s)
+                      print('[ok] sidebar toggle fixed:', p)
+          PY
           # 树内 vendor iStore：feed 里的 luci-app-store 带 @(x86_64||aarch64) 架构约束，
           # defconfig 阶段会被 kconfig 静默丢弃；必须删掉 feed 副本、只留树内这份并加断言
           tmp="$(mktemp -d)"
