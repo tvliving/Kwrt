@@ -136,10 +136,12 @@ jobs:
           python3 - <<'PY'
           import glob, io
           HUT = [
+              'package/luci-theme-vantage/luci-theme-vantage/ucode/template/themes/vantage/header.ut',
               'package/luci-theme-vantage/ucode/template/themes/vantage/header.ut',
               'feeds/luci/themes/luci-theme-vantage/ucode/template/themes/vantage/header.ut',
           ]
           VMJ = [
+              'package/luci-theme-vantage/luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js',
               'package/luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js',
               'feeds/luci/themes/luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js',
           ]
