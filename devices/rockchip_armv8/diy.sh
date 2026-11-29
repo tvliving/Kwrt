@@ -17,8 +17,10 @@ wget -N https://github.com/coolsnowwolf/lede/raw/refs/heads/master/target/linux/
 
 wget -N https://github.com/coolsnowwolf/lede/raw/refs/heads/master/target/linux/generic/backport-6.12/180-v6.14-compiler.h-add-const_true.patch -P target/linux/generic/backport-6.12/
 
-# 使用 lede 自带的 rk3568-photonicat.dts（自带 gmac0_xpcsclk 时钟节点，适配 6.12 内核）；SlAlot 的 photonicat-before.dts 是测试夹具，依赖内核 gmac0_xpcsclk 且为 6.13+ 内核，勿用。
-# (已移除对 photonicat-before.dts 的覆盖)
+# 恢复 SlAlot 官方 photonicat-before.dts：它是光影猫固件 950/990 电源管理补丁的基准 DTS，
+# 与 lede 官方 DTS 内容不同（950 补丁删 gpio-poweroff/vcc5v0_boost、加 pcat-pm/aux-pwren 都基于它）。
+# 它依赖内核的 &xpcs 与 &gmac0_xpcsclk，已由 112 适配版补丁在 rk356x.dtsi 补上。
+wget -O target/linux/rockchip/files/arch/arm64/boot/dts/rockchip/rk3568-photonicat.dts https://github.com/SlAlot/ImmortalWrt_Photonicat1/raw/refs/heads/main/tests/fixtures/photonicat-before.dts
 
 wget -N https://github.com/SlAlot/ImmortalWrt_Photonicat1/raw/refs/heads/main/patches/rockchip/950-swrt-photonicat-keep-aux-power.patch -P target/linux/rockchip/patches-6.12/
 
