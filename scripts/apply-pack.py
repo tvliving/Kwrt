@@ -90,18 +90,26 @@ def main():
         print("[ERROR] %s 不是 OpenWrt 源码树" % root)
         return 1
 
-    # 1) DTS：先原样铺开包内文件，再只对 SoC 级 include 做名称适配；
-    #    源码树已有同名 DTS 时保留本树版本（不覆盖既有机型）
+    # 1) DTS：先原样铺开包内文件，再只对 SoC 级 include 做名称适配。
+    #    S20 系列（supergateway-s20* / s20-2wan5lan-eth）为本项目权威配置，
+    #    即使源码树自带同名文件也强制覆盖（否则会退回简化的 1WAN DTS，
+    #    导致 2 x 2.5G WAN 网口不识别）；其他机型仍保留本树版本。
     dstdir = os.path.join(mtk, "dts")
     soc = infer_soc_includes(dstdir)
     pack_dts = sorted(os.listdir(os.path.join(pack, "dts")))
     pack_names = set(pack_dts)
-    installed, kept = [], 0
+
+    def is_s20(name):
+        return name.startswith("mt7986a-supergateway-s20") or name.startswith("mt7986a-s20-")
+
+    installed, kept, forced = [], 0, []
     for name in pack_dts:
         dst = os.path.join(dstdir, name)
-        if os.path.exists(dst):
+        if os.path.exists(dst) and not is_s20(name):
             kept += 1
             continue
+        if os.path.exists(dst):
+            forced.append(name)
         shutil.copyfile(os.path.join(pack, "dts", name), dst)
         installed.append(name)
     for name in installed:
@@ -112,7 +120,8 @@ def main():
         if fixed != text:
             with open(dst, "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(fixed)
-    print("[ok] DTS 安装 %d 个，保留源码树已有 %d 个，SoC dtsi=%s" % (len(installed), kept, soc))
+    print("[ok] DTS 安装 %d 个，强制覆盖 S20 %d 个(%s)，保留源码树已有 %d 个，SoC dtsi=%s"
+          % (len(installed), len(forced), ",".join(forced) or "-", kept, soc))
 
     # 2) filogic.mk 追加设备定义（同名 Device 已存在则跳过）
     mk = os.path.join(mtk, "image/filogic.mk")
