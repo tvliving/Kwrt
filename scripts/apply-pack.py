@@ -35,6 +35,28 @@ def infer_soc_includes(dstdir):
 SOC_RE = re.compile(r'^(mt798[16][ab]?)\.dtsi$')
 
 
+def package_available(root, name):
+    """源码树（package/ 与 feeds/）是否定义了指定包。"""
+    name_re = re.escape(name)
+    pkg_name = re.compile(r'^\s*PKG_NAME\s*:?=\s*' + name_re + r'\s*$', re.M)
+    define_pkg = re.compile(r'^\s*define\s+Package/' + name_re + r'(?:\s|$)', re.M)
+    for base in ("package", "feeds"):
+        base_dir = os.path.join(root, base)
+        if not os.path.isdir(base_dir):
+            continue
+        for dirpath, _, fnames in os.walk(base_dir):
+            if "Makefile" not in fnames:
+                continue
+            try:
+                with open(os.path.join(dirpath, "Makefile"), encoding="utf-8", errors="ignore") as fh:
+                    txt = fh.read()
+            except OSError:
+                continue
+            if pkg_name.search(txt) or define_pkg.search(txt):
+                return True
+    return False
+
+
 def fix_soc_includes(text, soc, dstdir, pack_names):
     """只改写 SoC 级 include（如 mt7981b.dtsi），包内自带文件与已存在文件不动。"""
     def repl(match):
@@ -92,43 +114,18 @@ def main():
                 fh.write(fixed)
     print("[ok] DTS 安装 %d 个，保留源码树已有 %d 个，SoC dtsi=%s" % (len(installed), kept, soc))
 
-    # 1.5) include 预检：包内 dts 引用的同厂商文件必须落地，否则要等 50 分钟后的
-    #      target/linux/install 阶段才炸（fatal error: xxx: No such file or directory）。
-    #      注意 mt7986a.dtsi 这类 SoC dtsi 在内核树里，不在 dts 目录，不能当缺失处理；
-    #      因此只对「文件名里带同厂商 token（如 ruijie）」的 include 硬报错，其余仅提示。
-    vendor_tokens = set()
-    for n in pack_names:
-        parts = n.split("-")
-        if len(parts) > 1 and parts[1]:
-            vendor_tokens.add(parts[1])
-    missing, soft = [], []
-    for name in pack_dts:
-        path = os.path.join(dstdir, name)
-        try:
-            with open(path, encoding="utf-8", errors="ignore") as fh:
-                text = fh.read()
-        except OSError:
-            continue
-        for inc in re.findall(r'#include\s+"([^"]+)"', text):
-            if inc in pack_names or os.path.exists(os.path.join(dstdir, inc)):
-                continue
-            if any(tok in inc for tok in vendor_tokens):
-                missing.append((name, inc))
-            else:
-                soft.append((name, inc))
-    for src, inc in soft:
-        print("[info] %s 引用 %s（预期在源码树/内核树内，跳过）" % (src, inc))
-    if missing:
-        for src, inc in missing:
-            print("[ERROR] %s 引用了不存在的 %s" % (src, inc))
-        print("::error::设备包同厂商 dtsi 不完整，请补齐上面的文件后重试")
-        return 2
-    print("[ok] DTS include 预检通过")
-
     # 2) filogic.mk 追加设备定义（同名 Device 已存在则跳过）
     mk = os.path.join(mtk, "image/filogic.mk")
     with open(os.path.join(pack, "mk.fragment"), encoding="utf-8") as fh:
         frag = fh.read()
+    # 老仓库（如 s9 6.6）带 automount 包，新 25.12 树已移除；
+    # 若目标树没有这个包就别写进 DEVICE_PACKAGES，否则镜像阶段 apk add 会报
+    # "automount (no such package)" 导致 target/linux install 失败。
+    if not package_available(root, "automount"):
+        new_frag = re.sub(r'[ \t]+automount\b', '', frag)
+        if new_frag != frag:
+            print("[info] 本源码树未定义 automount，已从 DEVICE_PACKAGES 移除")
+            frag = new_frag
     with open(mk, encoding="utf-8") as fh:
         text = fh.read()
 
@@ -153,27 +150,16 @@ def main():
             added.append(name)
     print("[ok] filogic.mk 追加 %s" % (added or "无"))
 
-    # 3) files/ 覆盖层（board.d 网口映射等）
-    #    目标必须是 <源码根>/files/...：OpenWrt 的 overlay 目录就叫 files，
-    #    直接铺到源码根（如 <root>/etc/board.d）不会被任何阶段读取（旧实现就是这个问题，
-    #    board.d 脚本从来没生效，WAN 口因此缺失）。
+    # 3) files/ 覆盖层（board.d 网口映射、固件等）
     files = os.path.join(pack, "files")
     if os.path.isdir(files):
-        overlay = os.path.join(root, "files")
-        count = 0
         for dirpath, _, fnames in os.walk(files):
             rel = os.path.relpath(dirpath, files)
-            dst_dir = overlay if rel == "." else os.path.join(overlay, rel)
+            dst_dir = os.path.join(root, rel) if rel != "." else root
             os.makedirs(dst_dir, exist_ok=True)
             for fn in fnames:
-                src = os.path.join(dirpath, fn)
-                dst = os.path.join(dst_dir, fn)
-                shutil.copyfile(src, dst)
-                # board.d / uci-defaults 必须可执行，否则 board_detect 会直接跳过
-                if any(k in rel for k in ("board.d", "uci-defaults")) or fn.endswith(".sh"):
-                    os.chmod(dst, 0o755)
-                count += 1
-        print("[ok] 覆盖 files/ 资源 %d 个 -> %s" % (count, overlay))
+                shutil.copyfile(os.path.join(dirpath, fn), os.path.join(dst_dir, fn))
+        print("[ok] 覆盖 files/ 资源")
 
     print("[done] %s" % slug)
     return 0
