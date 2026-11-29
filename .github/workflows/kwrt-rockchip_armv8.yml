@@ -201,13 +201,22 @@ jobs:
           # 而定义 its 节点的 023-01 已被上面删除，保留 110 会导致 dtb 编译报
           # "Reference to non-existent node or label its"（rk3568-bpi-r2-pro.dtb）。
           # 删掉 110 后 pcie 用回内核原生 &gic，6.12.118 原生支持，无需 its 节点。
-          grep -rl 'rk356x-base.dtsi' target/linux/rockchip/patches-6.12/ 2>/dev/null | xargs -r rm -f
+          # 删 023-01/023-02（its 节点 + PCIe MSI 迁移）与 110（msi-map=&its）：
+          # 6.12.118 原生 rk356x.dtsi 无 its 节点，保留会报 "Reference to non-existent node or label its"。
+          # 注意：原 112-arm64-dts-rockchip-rk3568-Add-xpcs-support.patch 也引用 rk356x-base.dtsi，
+          # 但 photonicat DTS 依赖它提供的 xpcs 节点，删掉会报 "Label or path xpcs not found"。
+          # 因此这里按文件名精确删除 023/110，不再用 grep -rl 全删，改用 6.12.118 适配版 xpcs 补丁。
           rm -f target/linux/rockchip/patches-6.12/*3568002*.patch \
             target/linux/rockchip/patches-6.12/023-0[12]-v6.15-arm64-dts-rockchip-rk356x-*.patch \
-            target/linux/rockchip/patches-6.12/110-arm64-rk3568-update-gicv3-its-and-pci-msi-map.patch
+            target/linux/rockchip/patches-6.12/110-arm64-rk3568-update-gicv3-its-and-pci-msi-map.patch \
+            target/linux/rockchip/patches-6.12/112-arm64-dts-rockchip-rk3568-Add-xpcs-support.patch
           cp -f devices/rockchip_armv8/kernel-patches/022-v6.15-irqchip-gic-v3-Add-Rockchip-3568002-erratum-workaround.patch \
             target/linux/rockchip/patches-6.12/030-03-v6.15-irqchip-gic-v3-Add-Rockchip-3568002-erratum-workaround.patch
-          grep -c '^@@' target/linux/rockchip/patches-6.12/030-03-v6.15-irqchip-gic-v3-Add-Rockchip-3568002-erratum-workaround.patch
+          # 6.12.118 适配版 xpcs 节点补丁（打进 rk356x.dtsi，原生存在），供 photonicat DTS 的 &xpcs 引用。
+          cp -f devices/rockchip_armv8/kernel-patches/112-arm64-dts-rockchip-rk3568-Add-xpcs-support-6.12.118.patch \
+            target/linux/rockchip/patches-6.12/112-arm64-dts-rockchip-rk3568-Add-xpcs-support.patch
+          echo "== 确认 xpcs 补丁已就位 =="
+          grep -n 'xpcs: syscon' target/linux/rockchip/patches-6.12/112-arm64-dts-rockchip-rk3568-Add-xpcs-support.patch
           df -hT
           make -j"$(( $(nproc) + 1 ))" 2>&1 | tee build.log || {
             echo "::warning::并行编译失败，单线程 V=s 完整复现以确认是否真实错误"
