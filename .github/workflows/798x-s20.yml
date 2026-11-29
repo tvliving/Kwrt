@@ -26,6 +26,8 @@ env:
   TZ: Asia/Shanghai
   SLUG: s20
   TAG_PREFIX: kwrt-798x-s20
+  FIRMWARE_NAME: kwrt
+  MAINLINE_VERSION: 25.12
   DEVICES: supergateway_s20l supergateway_s20m supergateway_s20p
 
 jobs:
@@ -249,7 +251,26 @@ jobs:
                 openwrt/bin/targets/mediatek/filogic/sha256sums \
                 out/ 2>/dev/null || true
           ls -lh out
+          DATE=$(TZ=Asia/Shanghai date +%Y%m%d)
+          for f in out/*; do
+            [ -f "$f" ] || continue
+            b=$(basename "$f")
+            case "$b" in
+              sha256sums.txt|sha256sums|profiles.json|config.buildinfo|feeds.buildinfo|*.manifest) continue ;;
+            esac
+            for d in $DEVICES; do
+              case "$b" in
+                *"${d}"-*)
+                  tail="${b#*"${d}"-}"
+                  mv -f "$f" "out/${FIRMWARE_NAME}-${MAINLINE_VERSION}-${DATE}-${d}-${tail}"
+                  break
+                  ;;
+              esac
+            done
+          done
+          ls -lh out
           miss=""
+
           for d in $DEVICES; do
             ls out/*"$d"*-sysupgrade.* >/dev/null 2>&1 || miss="$miss $d"
           done
@@ -267,6 +288,21 @@ jobs:
         if: success()
         id: rel
         run: echo "tag=${TAG_PREFIX}-$(TZ=Asia/Shanghai date +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: 清理旧命名资产
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="${{ steps.rel.outputs.tag }}"
+          gh release view "$tag" >/dev/null 2>&1 || exit 0
+          for a in $(gh release view "$tag" --json assets -q '.assets[].name'); do
+            case "$a" in
+              "${FIRMWARE_NAME}-${MAINLINE_VERSION}-"*|sha256sums.txt|sha256sums|profiles.json|config.buildinfo|feeds.buildinfo|*.manifest) continue ;;
+            esac
+            gh release delete-asset "$tag" "$a" -y || true
+          done
 
       - name: 发布 Release
         id: pub
