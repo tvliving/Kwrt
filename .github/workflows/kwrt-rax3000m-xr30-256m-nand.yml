@@ -303,6 +303,12 @@ jobs:
           # 注意：.config-package.in 的 config 行带 tab 前缀，不能用 ^config 锚定
           awk '/^[[:space:]]*config PACKAGE_luci-i18n-.+-zh-cn$/{print "CONFIG_"$2"=y"}' tmp/.config-package.in >> .config
           {
+            # WiFi：mt76 驱动 + 固件必须显式选入（DEVICE_PACKAGES 不足以保证，裁剪机型后会被压成 n）
+            # 对照 tvliving/lede 与 kwrt-rax3000m-256m.yml：缺这几行刷机后无 WiFi
+            echo "CONFIG_PACKAGE_kmod-mt7915e=y"
+            echo "CONFIG_PACKAGE_kmod-mt7981-firmware=y"
+            echo "CONFIG_PACKAGE_mt7981-wo-firmware=y"
+            echo "CONFIG_PACKAGE_iwinfo=y"
             echo "CONFIG_PACKAGE_wpad-openssl=y"
             echo "CONFIG_PACKAGE_wireless-regdb=y"
             echo "CONFIG_PACKAGE_luci-app-store=y"
@@ -324,6 +330,13 @@ jobs:
             echo "# CONFIG_PACKAGE_luci-app-argon-config is not set"
           } >> .config
           make defconfig
+          # WiFi 驱动/固件断言：缺这些包刷机后无 WiFi，必须在编译前卡住
+          grep -qE '^CONFIG_PACKAGE_kmod-mt7915e=y$' .config \
+            || { echo "::error::kmod-mt7915e 未启用，开机将没有 WiFi"; exit 1; }
+          for wifi_pkg in kmod-mt7981-firmware mt7981-wo-firmware iwinfo; do
+            grep -qE "^CONFIG_PACKAGE_${wifi_pkg}=y$" .config \
+              || { echo "::error::${wifi_pkg} 未启用，开机将没有 WiFi"; exit 1; }
+          done
           grep -qE '^CONFIG_PACKAGE_luci-i18n-base-zh-cn=y$' .config \
             || { echo "::error::简体中文语言包未生效"; exit 1; }
           grep -qE '^CONFIG_PACKAGE_luci-theme-vantage=y$' .config \
