@@ -215,9 +215,29 @@ jobs:
               keep.append("# %s is not set" % s + "\n")
           open(".config", "w", encoding="utf-8", errors="surrogateescape").writelines(keep)
           PYEOF
-          # 与 Kwrt 官方一致：无线驱动全部置 n（固件体积/兼容考虑）
+          # 无线驱动：非 mt76 的全部置 n（固件体积/兼容考虑，沿用 Kwrt 官方）
           sed -n '/# Wireless Drivers/,/# end of Wireless Drivers/p' .config | sed -e 's/=m/=n/' >> .config
           sed -i "s/\(kmod-qca.*\)=m/\1=n/" .config
+          # WiFi 修复：上面整段置 n 会把 mt76 驱动+固件也关掉，刷机后无 WiFi。
+          # kconfig 里显式 =n 会覆盖前面的 =m，必须先把这几行整行删掉再追加 =y。
+          python3 - <<'PYEOF'
+          syms = [
+              'CONFIG_PACKAGE_kmod-mt7915e',
+              'CONFIG_PACKAGE_kmod-mt7981-firmware',
+              'CONFIG_PACKAGE_mt7981-wo-firmware',
+              'CONFIG_PACKAGE_iwinfo',
+          ]
+          keep = []
+          for line in open('.config', encoding='utf-8', errors='surrogateescape'):
+              name = line.split('=')[0].replace('# ', '').split(' ')[0]
+              if name in syms:
+                  continue
+              keep.append(line)
+          for s in syms:
+              keep.append('%s=y\n' % s)
+          open('.config', 'w', encoding='utf-8', errors='surrogateescape').writelines(keep)
+          print('已恢复 mt76 驱动/固件为 =y')
+          PYEOF
           # 简体中文语言包：全量枚举选入（kconfig 只会保留对应 app 已选中的那些）
           awk '/^config PACKAGE_luci-i18n-.+-zh-cn$/{print $2"=y"}' tmp/.config-package.in >> .config
           echo "CONFIG_PACKAGE_luci-i18n-base-zh-cn=y" >> .config
@@ -229,6 +249,13 @@ jobs:
           # ccache：OpenWrt 只有 CONFIG_CCACHE=y 才会把 CC 换成 ccache
           echo "CONFIG_CCACHE=y" >> .config
           make defconfig
+          # WiFi 驱动/固件断言：缺这些包刷机后无 WiFi，必须在编译前卡住
+          grep -qE '^CONFIG_PACKAGE_kmod-mt7915e=y$' .config \
+            || { echo "::error::kmod-mt7915e 未启用，开机将没有 WiFi"; exit 1; }
+          for wifi_pkg in kmod-mt7981-firmware mt7981-wo-firmware iwinfo; do
+            grep -qE "^CONFIG_PACKAGE_${wifi_pkg}=y$" .config \
+              || { echo "::error::${wifi_pkg} 未启用，开机将没有 WiFi"; exit 1; }
+          done
           grep -qE '^CONFIG_PACKAGE_luci-i18n-base-zh-cn=y$' .config \
             || { echo "::error::简体中文语言包未生效"; exit 1; }
 
