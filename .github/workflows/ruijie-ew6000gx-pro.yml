@@ -682,10 +682,10 @@ jobs:
           grep -q '^CONFIG_PACKAGE_dropbear=y$' .config || { echo "::error::dropbear 未选中，SSH 不可用"; exit 1; }
           grep -qE '^CONFIG_PACKAGE_(wpad-basic-mbedtls|wpad-openssl|wpad-mbedtls|wpad)=y$' .config \
             || { echo "::error::wpad 未选中，无线无法起 AP"; exit 1; }
-          # 首页：标准 LuCI（状态-概览），不引入 quickstart（XHR 失败会白屏且丢侧边栏）
-          if grep -q '^CONFIG_PACKAGE_luci-app-quickstart=y$' .config; then
-            echo "::error::本仓库首页应为标准 LuCI，不应引入 quickstart"; exit 1
-          fi
+          # 首页：iStoreOS 风格 quickstart 仪表盘（enable-quickstart.sh 已修好四个根因）
+          grep -q '^CONFIG_PACKAGE_luci-app-quickstart=y$' .config \
+            || { echo "::error::quickstart 首页包未选入（首页会退回状态-概览）"; exit 1; }
+          echo "[ok] quickstart 仪表盘首页已选入"
 
           # WiFi 驱动/固件：MULTI_PROFILE + PER_DEVICE_ROOTFS 下 DEVICE_PACKAGES 是在镜像阶段
           # 装进 per-device rootfs 的，不一定出现在 .config（lede run 的 “kmod-mt7915e 未生效”
