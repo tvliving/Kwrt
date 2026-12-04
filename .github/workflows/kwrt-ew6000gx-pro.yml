@@ -266,11 +266,13 @@ jobs:
           test -d /tmp/rootfs/www/luci-static/vantage \
             && ok "vantage 主题静态资源存在" || fail "缺少 vantage 静态资源（侧边栏会丢失）"
 
-          if [ -e /tmp/rootfs/usr/lib/lua/luci/controller/quickstart.lua ]; then
-            fail "镜像里仍有 quickstart 首页（会 XHR 报错 + 无侧边栏）"
-          else
-            ok "无 quickstart 残留"
-          fi
+          # 首页：iStoreOS 风格 quickstart 仪表盘（四个根因已由 enable-quickstart.sh 修好）
+          test -f /tmp/rootfs/usr/lib/lua/luci/controller/quickstart.lua \
+            && ok "quickstart 首页 controller 存在" || fail "缺少 quickstart 首页 controller（会退回状态-概览）"
+          test -x /tmp/rootfs/usr/sbin/quickstart \
+            && ok "quickstart 后端二进制存在" || fail "缺少 quickstart 二进制（首页仪表盘 XHR 会失败）"
+          test -d /tmp/rootfs/www/luci-static/quickstart \
+            && ok "quickstart 前端资源存在" || fail "缺少 quickstart 前端静态资源（首页白屏）"
 
           echo "---- 网口映射 ----"
           test -x /tmp/rootfs/etc/board.d/02_network_ruijie \
