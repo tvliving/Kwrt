@@ -23,7 +23,6 @@ define Device/supergateway_s20m
   DEVICE_DTS := mt7986a-supergateway-s20m
   $(call Device/supergateway_s20-common)
   DEVICE_MODEL := S20M
-  DEVICE_PACKAGES += -kmod-mt7915e -kmod-mt7986-firmware -wpad-openssl
 endef
 TARGET_DEVICES += supergateway_s20m
 
