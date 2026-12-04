@@ -98,3 +98,13 @@ sed -i "s/OpenWrt/Kwrt/g" package/base-files/files/bin/config_generate package/b
 sed -i -e "s/set \${s}.country='\${country || ''}'/set \${s}.country='\${country || \"CN\"}'/g" -e "s/set \${s}.disabled=.*/set \${s}.disabled='0'/" package/network/config/wifi-scripts/files/lib/wifi/mac80211.uc
 
 rm -rf package/feeds/packages/jool package/feeds/routing/batman-adv
+
+
+# 首页：iStoreOS 风格 quickstart 仪表盘。修依赖丢弃/全新刷机不自启/pgrep 跳概览/firstchild 四个根因。
+if [ -f ../scripts/enable-quickstart.sh ]; then
+  bash ../scripts/enable-quickstart.sh .
+elif [ -f "$GITHUB_WORKSPACE/scripts/enable-quickstart.sh" ]; then
+  bash "$GITHUB_WORKSPACE/scripts/enable-quickstart.sh" .
+else
+  echo ">>> 未找到 enable-quickstart.sh，首页保持标准 LuCI 概览"
+fi
