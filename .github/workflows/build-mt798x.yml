@@ -125,6 +125,15 @@ jobs:
           sed -i '/^CONFIG_VERSION_DIST=/d' .config
           echo 'CONFIG_VERSION_DIST="Kwrt"' >> .config
           grep -q '^CONFIG_VERSION_DIST="Kwrt"$' .config || { echo "::error::VERSION_DIST 未生效（期望 kwrt-* 产物名）"; exit 1; }
+          # WiFi 校验：包名来自仓库配置 devices-pack/<slug>/config.fragment，
+          # 不在 workflow 写死；defconfig 后逐项确认 =y，避免“构建全绿但刷机没无线”。
+          wifi_syms=$(grep -hoE '^CONFIG_PACKAGE_(wifi-scripts|wpad-[a-z0-9-]+|wireless-regdb|iwinfo|kmod-mt[0-9a-z-]+|mt79[0-9a-z-]*-wo-firmware)=y$' \
+            ../devices-pack/"${{ matrix.slug }}"/config.fragment 2>/dev/null | sed 's/=y$//' | sort -u)
+          for sym in $wifi_syms; do
+            grep -qE "^${sym}=y$" .config \
+              || { echo "::error::仓库配置里的 ${sym} 未生效，开机将没有 WiFi"; exit 1; }
+          done
+          echo "✔ WiFi 配置跟随仓库，已校验: $wifi_syms"
           echo "---- 机型 ----"
           grep -E '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y$' .config || {
             echo "::error::机型未生效，检查 filogic.mk 是否含对应 Device 定义"; exit 1; }
