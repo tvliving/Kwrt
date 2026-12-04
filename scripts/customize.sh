@@ -1,5 +1,5 @@
 #!/bin/bash
-# 主题换 vantage + 去 argon + iStore + 中文包 + 首页仪表盘（在源码根目录执行）
+# 主题换 vantage + 去 argon + iStore + 中文包 + quickstart 仪表盘首页（在源码根目录执行）
 set -e
 cd "${1:-.}"
 
@@ -106,22 +106,15 @@ exit 0
 EOF
 chmod +x files/etc/uci-defaults/98-lan-ip
 
-# 首页落地页：强制 LuCI /admin 的 firstchild = 状态-概览。
-# kiddin9 feed 的 luci-app-vantage 注册了 admin/status/dashboard（order 1），
-# 与 luci-mod-status 的 admin/status/overview（order 1）同权；实际表现是
-# 点「首页」落到 vantage 仪表盘而不是「状态-概览」。仅撤 quickstart 不够，
-# 这里用更高优先级的 menu.d 覆盖，把 dashboard 排除出 firstchild 候选
-# （页面本身仍可从菜单访问，不影响功能）。
-mkdir -p files/usr/share/luci/menu.d
-cat > files/usr/share/luci/menu.d/zzz-kwrt-homepage.json <<'EOF'
-{
-  "admin/status/dashboard": {
-    "title": "Dashboard",
-    "order": 9999,
-    "firstchild_ineligible": true
-  }
-}
-EOF
+# 首页落地页：iStoreOS 风格 quickstart 仪表盘（网络向导/设备/测速/应用商店/流量图）。
+# 由 enable-quickstart.sh vendor 二进制+前端，并修掉依赖丢弃/不自启/firstchild 三个根因。
+# 若脚本缺失则退回标准 LuCI 概览，不让构建失败。
+QS_ENABLE="$(dirname "$0")/enable-quickstart.sh"
+if [ -f "$QS_ENABLE" ]; then
+  bash "$QS_ENABLE" .
+else
+  echo "::warning::未找到 $QS_ENABLE，首页保持标准 LuCI 概览"
+fi
 
 echo "== 6/7 品牌：VERSION_DIST 固定为 Kwrt =="
 # VERSION_DIST 定义在 package/base-files/image-config.in 的 `if VERSIONOPT` 里，
@@ -138,11 +131,7 @@ if [ -f package/base-files/image-config.in ]; then
 fi
 
 echo "== 7/7 默认展开左侧导航 =="
-# 7.0 首页：不再 vendor kidin9/op-packages 的 quickstart。实机验证它的 home.htm
-#     是靠 /admin/quickstart/* 的 XHR 拉数据的独立单页壳子，精简固件里后端起不来，
-#     XHR 一失败整页只剩「正在加载首页...」，vantage 的侧边栏（由页面自身渲染）
-#     也跟着消失。恢复标准 LuCI：状态-概览 作为登录后首页，菜单/侧边栏正常。
-echo "[ok] 使用标准 LuCI 首页（状态-概览），不引入 quickstart"
+echo "[ok] 首页为 quickstart 仪表盘（见 enable-quickstart.sh）"
 
 # 7.2 vantage 左侧是图标栏（rail），默认收起、点「Expand navigation」才展开，
 #     状态存在 localStorage 的 vantage.rail。这里把默认值改成展开（pinned）；
