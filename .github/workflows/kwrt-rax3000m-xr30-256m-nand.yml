@@ -11,8 +11,8 @@
 # ⚠️ 需硬改 256M Flash 且 U-Boot 为 256M 大分区版，128M U-Boot 会启动失败。
 #
 # 首页 / 主题 / 市场：遵循 Kwrt 仓库现行统一方案
-#   · 首页：标准 LuCI 概览（vantage 主题下的 状态-概览），不引入 quickstart
-#     （quickstart 是独立单页壳子，会盖掉 vantage 侧边栏且精简固件里易白屏）
+#   · 首页：iStoreOS 风格 quickstart 仪表盘（enable-quickstart.sh 修好依赖/自启/firstchild）
+#     （点「首页」进仪表盘，不再是状态-概览）
 #   · 默认主题：vantage（树内 vendor + 99 号 uci-defaults 强制 mediaurlbase）
 #   · iStore 市场强制简体中文：istore-zh.sh + 全量 luci-i18n-*-zh-cn
 # 定时：每周六 20:00（北京时间），与 kwrt-cmcc-mt7981（周六 19:00）错开。
@@ -344,12 +344,12 @@ jobs:
             grep -qE "^CONFIG_PACKAGE_${s}=y$" .config \
               || { echo "::error::${s} 未生效（iStore 或中文包会缺失）"; exit 1; }
           done
-          # 反向断言：quickstart 首页已全平台撤掉。它的 home 是独立单页壳子，
-          # 靠 /admin/quickstart/* 的 XHR 拉数据，精简固件里后端起不来就白屏，
-          # 连 vantage 的侧边栏（由页面自身渲染）一起消失。
-          if grep -qE '^CONFIG_PACKAGE_(luci-app-)?quickstart=y$' .config; then
-            echo "::error::quickstart 又被选入（会导致首页白屏 / 无侧边栏）"; exit 1
-          fi
+          # 首页：iStoreOS 风格 quickstart 仪表盘（enable-quickstart.sh 已修好四个根因）
+          grep -qE '^CONFIG_PACKAGE_luci-app-quickstart=y$' .config \
+            || { echo "::error::quickstart 首页包未选入（首页会退回状态-概览）"; exit 1; }
+          grep -qE '^CONFIG_PACKAGE_quickstart=y$' .config \
+            || { echo "::error::quickstart 后端未选入（首页仪表盘 XHR 会失败）"; exit 1; }
+          echo "[ok] quickstart 仪表盘首页已选入"
           n=$(grep -cE '^CONFIG_PACKAGE_luci-i18n-.+-zh-cn=y$' .config || true)
           [ "$n" -ge 5 ] || { echo "::error::简体中文语言包数量异常：$n"; exit 1; }
           echo "✔ iStore 已选入，简体中文语言包 $n 个"
