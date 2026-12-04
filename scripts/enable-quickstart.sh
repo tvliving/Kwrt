@@ -65,4 +65,14 @@ printf 'msgid "首页"\nmsgstr "首页"\n' > package/luci-app-quickstart/po/zh_H
 echo "== QS 6/6 移除强制概览覆盖 =="
 rm -f files/usr/share/luci/menu.d/zzz-kwrt-homepage.json
 
+echo "== QS 7/7 .config 选包（若已存在）=="
+if [ -f .config ]; then
+  for sym in quickstart luci-app-quickstart luci-compat luci-lua-runtime luci-app-ttyd; do
+    grep -q "^CONFIG_PACKAGE_${sym}=y$" .config || echo "CONFIG_PACKAGE_${sym}=y" >> .config
+  done
+  echo "[ok] quickstart 选包已写入 .config"
+else
+  echo "[info] .config 尚不存在，由各 workflow 在 defconfig 前自行选包"
+fi
+
 echo "✔ quickstart 首页已启用"
