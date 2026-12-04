@@ -303,7 +303,6 @@ jobs:
           # 注意：.config-package.in 的 config 行带 tab 前缀，不能用 ^config 锚定
           awk '/^[[:space:]]*config PACKAGE_luci-i18n-.+-zh-cn$/{print "CONFIG_"$2"=y"}' tmp/.config-package.in >> .config
           {
-            echo "CONFIG_PACKAGE_wpad-openssl=y"
             echo "CONFIG_PACKAGE_wireless-regdb=y"
             echo "CONFIG_PACKAGE_luci-app-store=y"
             # kconfig 的 DEPENDS 是“要求”而非“自动选择”，依赖不满足时上面那行会被压成 n，
