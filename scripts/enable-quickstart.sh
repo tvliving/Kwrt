@@ -26,9 +26,19 @@ for f in package/quickstart/files/quickstart.init package/quickstart/files/quick
   [ -f "$f" ] || { echo "::error::quickstart vendor 不完整，缺 $f"; exit 1; }
 done
 
-echo "== QS 2/6 修 Makefile：去 shadow-useradd（25.12 无此包，否则整包被丢弃）=="
+echo "== QS 2/6 修 Makefile：去 shadow-useradd + 修 APK 版本号（25.12 无此包/APK 不接受双 -r）=="
 MK=package/quickstart/Makefile
 sed -i 's/+shadow-useradd //' "$MK"
+# luci-app-quickstart 上游 PKG_VERSION=0.18.0-r1 + PKG_RELEASE=53 会拼出 0.18.0-r1-r53，
+# apk mkpkg 认为双 -r 版本号非法（ERROR: info field 'version' has invalid value），
+# IPK 下合法但本仓库 feeds 走 apk 打包。去掉 PKG_VERSION 里的 -r1 后缀即可。
+LMK=package/luci-app-quickstart/Makefile
+if [ -f "$LMK" ]; then
+  sed -i 's/^\(PKG_VERSION:=\).*-r1$/\10.18.0/' "$LMK"
+  grep -qE '^PKG_VERSION:=0\.18\.0$' "$LMK" \
+    || { echo "::error::luci-app-quickstart PKG_VERSION 修复失败，apk 会因版本号非法拒装"; exit 1; }
+  echo "[ok] luci-app-quickstart 版本号 0.18.0-r1 -> 0.18.0（APK 合法）"
+fi
 
 echo "== QS 3/6 修 controller：补 title/order，去掉 pgrep 失败跳概览 =="
 CTRL=package/luci-app-quickstart/luasrc/controller/quickstart.lua
