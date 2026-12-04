@@ -196,7 +196,6 @@ jobs:
           # 不能用 ^config 锚定）
           awk '/^[[:space:]]*config PACKAGE_luci-i18n-.+-zh-cn$/{print "CONFIG_"$2"=y"}' tmp/.config-package.in >> .config
           {
-            echo "CONFIG_PACKAGE_wpad-openssl=y"
             echo "CONFIG_PACKAGE_wireless-regdb=y"
             echo "CONFIG_PACKAGE_luci-app-store=y"
             echo "CONFIG_PACKAGE_luci-lib-taskd=y"
