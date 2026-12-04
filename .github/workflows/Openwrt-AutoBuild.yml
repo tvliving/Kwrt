@@ -207,11 +207,15 @@ jobs:
       run: |
         cd openwrt
         make defconfig
-        if [[ ! "${{matrix.target}}" =~ (amlogic_meson8b|armsr_armv8|bcm27xx_*|rockchip_armv8|sunxi_*|x86_*|siflower_*) ]]; then
-        sed -n '/# Wireless Drivers/,/# end of Wireless Drivers/p' .config | sed -e 's/=m/=n/' >>.config
-        sed -i "s/\(kmod-qca.*\)=m/\1=n/" .config
-        make defconfig
-        fi
+        # WiFi 校验：包名来自仓库配置，不在 workflow 写死；defconfig 后逐项确认 =y，
+        # 避免「构建全绿但刷机没无线」。
+        wifi_syms=$(grep -hoE '^CONFIG_PACKAGE_(wifi-scripts|wpad-[a-z0-9-]+|wireless-regdb|iwinfo|kmod-mt[0-9a-z-]+|mt79[0-9a-z-]*-wo-firmware)=y$' \
+          devices/common/.config "devices/${{matrix.target}}/.config" 2>/dev/null | sed 's/=y$//' | sort -u)
+        for sym in $wifi_syms; do
+          grep -qE "^${sym}=y$" .config \
+            || { echo "::error::仓库配置里的 ${sym} 未生效，开机将没有 WiFi"; exit 1; }
+        done
+        echo "✔ WiFi 配置跟随仓库，已校验: $wifi_syms"
         cat .config
 
     - name: Cache
