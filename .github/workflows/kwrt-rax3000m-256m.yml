@@ -166,7 +166,6 @@ jobs:
             echo "CONFIG_PACKAGE_kmod-mt7915e=y"
             echo "CONFIG_PACKAGE_kmod-mt7981-firmware=y"
             echo "CONFIG_PACKAGE_mt7981-wo-firmware=y"
-            echo "CONFIG_PACKAGE_wpad-openssl=y"
             echo "CONFIG_PACKAGE_wireless-regdb=y"
             # iStore 软件中心（首页改用标准 LuCI 概览）
             echo "CONFIG_PACKAGE_luci-app-store=y"
