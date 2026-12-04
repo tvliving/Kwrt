@@ -1,6 +1,9 @@
 #!/bin/bash
 # 主题换 vantage + 去 argon + iStore + 中文包 + quickstart 仪表盘首页（在源码根目录执行）
 set -e
+# 必须先于 cd 解析脚本自身目录（绝对路径），否则 cd 到 openwrt 源码树后，
+# dirname "$0"=scripts 会指向 openwrt/scripts/，导致 enable-quickstart.sh 找不到、首页 vendor 失败。
+_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "${1:-.}"
 
 echo "== 1/7 移除 argon =="
@@ -109,7 +112,7 @@ chmod +x files/etc/uci-defaults/98-lan-ip
 # 首页落地页：iStoreOS 风格 quickstart 仪表盘（网络向导/设备/测速/应用商店/流量图）。
 # 由 enable-quickstart.sh vendor 二进制+前端，并修掉依赖丢弃/不自启/firstchild 三个根因。
 # 若脚本缺失则退回标准 LuCI 概览，不让构建失败。
-QS_ENABLE="$(dirname "$0")/enable-quickstart.sh"
+QS_ENABLE="$_SCRIPT_DIR/enable-quickstart.sh"
 if [ -f "$QS_ENABLE" ]; then
   bash "$QS_ENABLE" .
 else
