@@ -133,6 +133,19 @@ jobs:
           # 3) iStore 界面中文：对齐官方机型的 vue_lang 回退逻辑（zh* -> zh-cn）
           fx=$(find "$GITHUB_WORKSPACE" -maxdepth 3 -name fix-istore-lang.sh 2>/dev/null | head -1)
           if [ -n "$fx" ]; then bash "$fx" .; else echo "::warning::未找到 fix-istore-lang.sh，iStore 语言未处理"; fi
+          # 4) 首页 Vue 界面中文：home.htm 内有独立的 vue_lang()，仅改 controller 不够，
+          #    否则首页仍 fallback 到 en.json，显示 Network traffic / Devices 等英文。
+          HOMEHTM=package/luci-app-quickstart/luasrc/view/quickstart/home.htm
+          if [ -f "$HOMEHTM" ]; then
+            sed -i 's|local lang = i18n.translate("quickstart_vue_lang")|local lang = "zh-cn"|' "$HOMEHTM"
+            grep -q 'local lang = "zh-cn"' "$HOMEHTM" \
+              || echo "::warning::首页模板 vue_lang 写法与预期不同，首页可能仍为英文"
+          fi
+          # 5) NetworkGuide 菜单/标题中文：controller 的 _("NetworkGuide") 依赖 lmo 词条，
+          #    vendor 包 lmo 未加载时显示英文原文；直接写死中文绕过词库依赖。
+          sed -i 's|_("NetworkGuide")|"网络向导"|' "$CTRL"
+          grep -q '"网络向导"' "$CTRL" \
+            || echo "::warning::NetworkGuide 标题写法与预期不同，可能仍显示英文"
           echo "[ok] 单一首页 + 中文向导 + iStore 中文已对齐官方机型"
 
       - name: 校验机型与主题并 defconfig
