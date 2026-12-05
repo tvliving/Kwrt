@@ -159,6 +159,12 @@ jobs:
           done
           echo "✔ WiFi 配置跟随仓库，已校验: $wifi_syms"
 
+
+          grep -q '^CONFIG_PACKAGE_luci-app-store=y$' .config \
+            || { echo "::error::iStore(luci-app-store) 未生效，固件将没有软件中心"; exit 1; }
+          grep -q 'luci-i18n-$(LUCI_BASENAME)-zh-cn' feeds/luci/luci.mk \
+            || { echo "::error::LuCI 中文内嵌补丁未应用"; exit 1; }
+          echo "✔ iStore 与中文内嵌补丁已生效"
           echo "===== 启用的机型 ====="
           grep -E '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y$' .config
           n=$(grep -cE '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y$' .config || true)
