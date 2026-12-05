@@ -338,6 +338,22 @@ jobs:
             echo "# CONFIG_PACKAGE_luci-app-argon-config is not set"
           } >> .config
           make defconfig
+
+          # 兜底：kiddin9 feed 存在 102 处 Kconfig 递归依赖环，make defconfig
+          # 会非确定性地把 luci-i18n-*-zh-cn 这类叶子符号压成 n（同一份配置
+          # 可能这次成功下次失败）。语言包是纯翻译 lmo 文件、无依赖副作用，
+          # 这里在最终 defconfig 后按 tmp/.config-package.in 重新强制写回 =y，
+          # 避免因上游 feed 的坏 Kconfig 随机中断构建。
+          for idx in $(grep -nE "^config PACKAGE_luci-i18n-.+-zh-cn$" tmp/.config-package.in | cut -d: -f1); do
+            sym=$(sed -n "${idx}p" tmp/.config-package.in | awk "{print \$2}")
+            k="CONFIG_${sym}"
+            grep -qE "^${k}=y$" .config || {
+              sed -i "s|^# ${k} is not set$|${k}=y|" .config
+              grep -qE "^${k}=y$" .config || echo "${k}=y" >> .config
+            }
+          done
+          echo "[兜底] zh-cn 语言包已按元数据强制写回 $(grep -cE '^CONFIG_PACKAGE_luci-i18n-.+-zh-cn=y$' .config) 个"
+
           # WiFi 校验：包名来自仓库配置（devices/common/.config + devices/$TARGET/.config），
           # 不在 workflow 写死；defconfig 后逐项确认 =y，避免“构建全绿但刷机没无线”。
           wifi_syms=$(grep -hoE '^CONFIG_PACKAGE_(wifi-scripts|wpad-[a-z0-9-]+|wireless-regdb|iwinfo|kmod-mt[0-9a-z-]+)=y$' \
