@@ -22,6 +22,9 @@ env:
   TARGET: mediatek_mt7622
   TAG_PREFIX: kwrt-mediatek_mt7622
   MIN_DEVICES: '10'
+  # ccache：OpenWrt 把 CCACHE_DIR 钉在 $(TOPDIR)/.ccache，即 openwrt/.ccache
+  CCACHE_MAXSIZE: 3G
+  CCACHE_COMPILERCHECK: content
 
 jobs:
   build:
@@ -59,11 +62,22 @@ jobs:
           sudo timedatectl set-timezone "Asia/Shanghai"
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config --global user.name "github-actions[bot]"
+          ccache --version | head -1
 
       - name: 克隆 OpenWrt 源码（openwrt-25.12）
         run: |
           set -x
           git clone --depth 1 -b openwrt-25.12 https://github.com/openwrt/openwrt openwrt
+      - name: 恢复 ccache 缓存
+        id: ccache-restore
+        uses: actions/cache/restore@v4
+        with:
+          # rules.mk 把 CCACHE_DIR 钉在 $(TOPDIR)/.ccache，TOPDIR 即 openwrt
+          path: openwrt/.ccache
+          key: ccache-${{ env.TARGET }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ env.TARGET }}-
+
 
       - name: 构建目录挂到大盘
         run: |
@@ -150,6 +164,7 @@ jobs:
       - name: defconfig 并校验机型
         run: |
           cd openwrt
+          echo "CONFIG_CCACHE=y" >> .config
           make defconfig
           # 与 Kwrt 官方一致：无 WiFi 的目标跳过无线驱动置 n
           if [[ ! "$TARGET" =~ (amlogic_meson8b|armsr_armv8|bcm27xx_*|rockchip_armv8|sunxi_*|siflower_*|x86_*) ]]; then
@@ -176,6 +191,8 @@ jobs:
             exit 1
           }
           df -hT
+          echo "===== ccache 统计（缓存目录 openwrt/.ccache）====="
+          CCACHE_DIR="$PWD/.ccache" ccache -s 2>&1 | head -20 || true
 
       - name: 上传编译日志（失败时）
         if: failure()
@@ -265,3 +282,12 @@ jobs:
           done
           echo "::error::Release 资产上传仍失败（多为 GitHub 二次限流），产物已保留在 Actions artifact 里"
           exit 1
+
+      - name: 保存 ccache 缓存
+        # 缓存只增不减：key 带 run_id，restore-keys 前缀匹配上一次
+        if: success() || failure()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: openwrt/.ccache
+          key: ccache-${{ env.TARGET }}-${{ github.run_id }}
