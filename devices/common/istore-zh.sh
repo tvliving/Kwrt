@@ -85,7 +85,9 @@ echo "== I18N 4/5: quickstart 中文文案与 iStore 首页入口 =="
 q="$(find feeds package -type f -path '*/luci-app-quickstart/luasrc/controller/quickstart.lua' 2>/dev/null | head -n1 || true)"
 if [ -n "$q" ]; then
   sed -i 's/lang = "en"/lang = "zh-cn"/' "$q"
-  echo "[ok] quickstart Vue 语言回退改为 zh-cn"
+  # NetworkGuide 菜单标题依赖该包 zh-cn 词条；独立语言包禁用后须在控制器里直接写中文
+  sed -i 's/_("NetworkGuide")/"网络向导"/' "$q"
+  echo "[ok] quickstart Vue 语言回退与 NetworkGuide 菜单已中文化"
 else
   echo "::warning::未找到 quickstart controller，跳过 Vue 语言修正"
 fi
