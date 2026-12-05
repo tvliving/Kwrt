@@ -3,7 +3,7 @@
 # + devices/common 的 diy 定制（kiddin9 软件源、内核补丁等）+ 本机型目录的配置
 #
 # 2026-11-21 改造：
-#   1) 4 组 matrix 并行 —— 118 款机型按序号四等分，每组只启用自己那组的机型，
+#   1) 6 组 matrix 并行 —— 118 款机型按序号六等分，每组只启用自己那组的机型，
 #      单 job 的镜像生成阶段从「118 款串行」降到「约 30 款」。
 #      注意：包与内核的编译在每组都会完整做一遍（同 target、同包集合），
 #      所以这部分要靠下面的 ccache 消除，两者必须一起用才有意义。
@@ -30,9 +30,9 @@ env:
   TARGET: mediatek_filogic_mt7981
   TAG_PREFIX: kwrt-mt7981
   # 拆分组数。改这里必须同步改 jobs.build.strategy.matrix.group 的取值列表
-  GROUPS: '4'
-  # 每组至少要启用多少款机型（118 款 / 4 ≈ 22~30；考虑后续机型增减，下限放到 15）
-  MIN_DEVICES_PER_GROUP: '15'
+  GROUPS: '6'
+  # 每组至少要启用多少款机型（118 款 / 6 ≈ 19；考虑机型增减，下限放到 12）
+  MIN_DEVICES_PER_GROUP: '12'
   # ccache 上限与校验方式。
   # 注意 CCACHE_DIR 不能在这里设：rules.mk 里是
   #   export CCACHE_DIR := $(if $(CONFIG_CCACHE_DIR),...,$(TOPDIR)/.ccache)
@@ -50,7 +50,7 @@ jobs:
       # 一组失败不连坐其他组，产物还能出
       fail-fast: false
       matrix:
-        group: [0, 1, 2, 3]
+        group: [0, 1, 2, 3, 4, 5]
     env:
       GROUP: ${{ matrix.group }}
 
@@ -378,7 +378,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          # 4 个 job 并发，artifact 名必须唯一，否则 v4 直接报重名
+          # 6 个 job 并发，artifact 名必须唯一，否则 v4 直接报重名
           name: build-log-g${{ matrix.group }}
           path: |
             openwrt/build.log
@@ -414,7 +414,7 @@ jobs:
           retention-days: 14
 
       - name: 发布 Release
-        # 4 个分组并发写同一个 tag，所以不用 softprops（它建 tag 会互相 422），
+        # 6 个分组并发写同一个 tag，所以不用 softprops（它建 tag 会互相 422），
         # 改成 gh CLI：create 失败就用已存在的，upload 用 --clobber 幂等
         if: ${{ github.event_name == 'schedule' || inputs.make_release != false }}
         shell: bash
@@ -433,8 +433,8 @@ jobs:
           cp -f out/sha256sums "rel/sha256sums-g${GROUP}" 2>/dev/null || true
           cp -f out/profiles.json "rel/profiles-g${GROUP}.json" 2>/dev/null || true
           echo "本组待发布: $(ls rel | wc -l) 个文件（tag: $tag）"
-          # 错开 0~20 秒，降低 4 个分组同时 create tag 的撞车概率
-          sleep $(( RANDOM % 20 ))
+          # 错开 0~25 秒，降低 6 个分组同时 create tag 的撞车概率
+          sleep $(( RANDOM % 25 ))
           for i in 1 2 3 4 5; do
             echo ">>> 第 $i 次尝试上传"
             if ! gh release view "$tag" > /dev/null 2>&1; then
@@ -452,7 +452,7 @@ jobs:
           exit 1
 
       - name: 保存 ccache 缓存
-        # 只让 g0 保存：4 组编的包完全一致，一份缓存就够，
+        # 只让 g0 保存：6 组编的包完全一致，一份缓存就够，
         # 全存会很快吃满仓库 10GB 缓存额度
         if: matrix.group == 0 && !cancelled()
         continue-on-error: true
