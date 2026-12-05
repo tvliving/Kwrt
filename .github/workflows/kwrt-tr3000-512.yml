@@ -141,7 +141,9 @@ jobs:
           fi
           find "devices/$TARGET/patches" -maxdepth 1 -type f -name '*.revert.patch' -print0 2>/dev/null \
             | sort -z | xargs -I % -t -0 -n 1 sh -c "patch -d './' -R --no-backup-if-mismatch -p1 -F 1 -i '%'" || true
-          find "devices/$TARGET/patches" -maxdepth 1 -type f -name '*.patch' ! -name '*.revert.patch' ! -name '*.bin.patch' -print0 2>/dev/null \
+          # luci_mk.patch 已由 devices/common/istore-zh.sh 在注入阶段应用并加了中文内嵌标记；
+          # 这里再打一次会造成 hunks 部分失败、luci.mk 出现 extraneous endif，进而让所有 LuCI 包（含 luci-app-store）被 defconfig 静默丢弃。
+          find "devices/$TARGET/patches" -maxdepth 1 -type f -name '*.patch' ! -name '*.revert.patch' ! -name '*.bin.patch' ! -name 'luci_mk.patch' -print0 2>/dev/null \
             | sort -z | xargs -I % -t -0 -n 1 sh -c "patch -d './' --no-backup-if-mismatch -p1 -F 1 -i '%'" || true
 
       - name: defconfig 并校验机型
