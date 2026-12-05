@@ -108,3 +108,10 @@ elif [ -f "$GITHUB_WORKSPACE/scripts/enable-quickstart.sh" ]; then
 else
   echo ">>> 未找到 enable-quickstart.sh，首页保持标准 LuCI 概览"
 fi
+
+# iStore 软件中心 + 简体中文（kiddin9 luci-base 覆盖与架构约束会静默丢包）
+if [ -f devices/common/istore-zh.sh ]; then
+  bash devices/common/istore-zh.sh || exit 1
+else
+  echo "::error::devices/common/istore-zh.sh 缺失，iStore/中文修复未应用"; exit 1
+fi
