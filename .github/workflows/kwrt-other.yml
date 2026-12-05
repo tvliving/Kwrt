@@ -211,9 +211,35 @@ jobs:
           find "devices/$TARGET/patches" -maxdepth 1 -type f -name '*.patch' ! -name '*.revert.patch' ! -name '*.bin.patch' -print0 2>/dev/null \
             | sort -z | xargs -I % -t -0 -n 1 sh -c "patch -d './' --no-backup-if-mismatch -p1 -F 1 -i '%'" || true
 
+      - name: 对齐官方机型：单一首页 + 中文网络向导 + iStore 中文
+        run: |
+          cd openwrt
+          CTRL=package/luci-app-quickstart/luasrc/controller/quickstart.lua
+          if [ ! -f "$CTRL" ]; then
+            echo "[skip] 未 vendor quickstart（无网络向导），跳过本步"
+            exit 0
+          fi
+          # 1) 首页去重：移除 quickstart 注册的重复「首页」菜单项，首页落地回到
+          #    LuCI 标准概览；admin/network_guide 入口保留，网络向导仍在。
+          sed -i 's|entry({"admin", "quickstart"}, template("quickstart/home"), _("首页"), 1).leaf = true|entry({"admin", "quickstart"}, template("quickstart/home")).leaf = true|' "$CTRL"
+          grep -q 'entry({"admin", "quickstart"}, template("quickstart/home")).leaf = true' "$CTRL" \
+            || echo "::warning::首页去重的 controller 写法与预期不同，跳过该项"
+          # 2) 向导语言固定 zh-cn：本固件默认简体中文；vue_lang() 原本依赖
+          #    quickstart_vue_lang 词条/lmo 是否加载，缺语言包就退回 en。
+          sed -i 's|local lang = i18n.translate("quickstart_vue_lang")|local lang = "zh-cn"|' "$CTRL"
+          grep -q 'local lang = "zh-cn"' "$CTRL" \
+            || echo "::warning::向导语言的 controller 写法与预期不同，跳过该项"
+          # 3) iStore 界面中文：对齐官方机型的 vue_lang 回退逻辑（zh* -> zh-cn）
+          fx=$(find "$GITHUB_WORKSPACE" -maxdepth 3 -name fix-istore-lang.sh 2>/dev/null | head -1)
+          if [ -n "$fx" ]; then bash "$fx" .; else echo "::warning::未找到 fix-istore-lang.sh，iStore 语言未处理"; fi
+          echo "[ok] 单一首页 + 中文向导 + iStore 中文已对齐官方机型"
+
       - name: defconfig 并校验机型
         run: |
           cd openwrt
+          # vendor 进去的包不在 feeds 索引里，必须强制重扫元数据，
+          # 否则 quickstart/iStore 被静默丢弃（tmp/.config-package.in 缺符号）
+          rm -f tmp/.packageinfo tmp/.config-package.in
           echo "CONFIG_CCACHE=y" >> .config
           make defconfig
           # 与 Kwrt 官方一致：无 WiFi 的目标跳过无线驱动置 n
