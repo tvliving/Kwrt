@@ -34,6 +34,9 @@ env:
   TARGET: mediatek_filogic_rax3000m_256m
   TAG_PREFIX: kwrt-rax3000m-256m
   MIN_DEVICES: '2'
+  # ccache：OpenWrt 把 CCACHE_DIR 钉在 $(TOPDIR)/.ccache，即 openwrt/.ccache
+  CCACHE_MAXSIZE: 3G
+  CCACHE_COMPILERCHECK: content
 
 jobs:
   build:
@@ -84,11 +87,22 @@ jobs:
           automake-1.17 --version | head -1
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config --global user.name "github-actions[bot]"
+          ccache --version | head -1
 
       - name: 克隆 OpenWrt 源码（openwrt-25.12）
         run: |
           set -x
           git clone --depth 1 -b openwrt-25.12 https://github.com/openwrt/openwrt openwrt
+      - name: 恢复 ccache 缓存
+        id: ccache-restore
+        uses: actions/cache/restore@v4
+        with:
+          # rules.mk 把 CCACHE_DIR 钉在 $(TOPDIR)/.ccache，TOPDIR 即 openwrt
+          path: openwrt/.ccache
+          key: ccache-${{ env.TARGET }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ env.TARGET }}-
+
 
       - name: 构建目录挂到大盘
         run: |
@@ -157,6 +171,7 @@ jobs:
           # 不删 tmp/.packageinfo 会漏掉刚 vendor 进去的包，
           # 表现为 tmp/.config-package.in 里没有 PACKAGE_luci-app-store，.config 写 =y 也被静默丢弃
           rm -f tmp/.packageinfo tmp/.config-package.in
+          echo "CONFIG_CCACHE=y" >> .config
           make defconfig
           sed -i "s/\(kmod-qca.*\)=m/\1=n/" .config
           # 全量简体中文语言包：直接枚举这次构建里存在的 luci-i18n-*-zh-cn
@@ -304,6 +319,8 @@ jobs:
             exit 1
           fi
           df -hT
+          echo "===== ccache 统计（缓存目录 openwrt/.ccache）====="
+          CCACHE_DIR="$PWD/.ccache" ccache -s 2>&1 | head -20 || true
 
       - name: 上传编译日志（失败时）
         if: failure()
@@ -408,3 +425,12 @@ jobs:
           done
           echo "::error::Release 资产上传仍失败（多为 GitHub 二次限流），产物已保留在 Actions artifact 里"
           exit 1
+
+      - name: 保存 ccache 缓存
+        # 缓存只增不减：key 带 run_id，restore-keys 前缀匹配上一次
+        if: success() || failure()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: openwrt/.ccache
+          key: ccache-${{ env.TARGET }}-${{ github.run_id }}
