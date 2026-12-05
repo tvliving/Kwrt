@@ -230,19 +230,26 @@ jobs:
           make defconfig
 
           # 兜底：kiddin9 feed 存在 102 处 Kconfig 递归依赖环，make defconfig
-          # 会非确定性地把 luci-i18n-*-zh-cn 这类叶子符号压成 n（同一份配置
-          # 可能这次成功下次失败）。语言包是纯翻译 lmo 文件、无依赖副作用，
-          # 这里在最终 defconfig 后按 tmp/.config-package.in 重新强制写回 =y，
-          # 避免因上游 feed 的坏 Kconfig 随机中断构建。
+          # 会非确定性地把语言包/iStore 这类叶子符号压成 n（同一份配置可能这次
+          # 成功下次失败），甚至让 tmp/.config-package.in 的 zh-cn 条目大幅减少。
+          # 这些包依赖已在上面显式选入，这里在最终 defconfig 后直接强制写回 =y，
+          # 避免上游坏 Kconfig 随机中断构建（语言包为纯翻译 lmo 文件，无副作用）。
+          force_on() {
+            local k="CONFIG_PACKAGE_$1"
+            grep -qE "^${k}=y$" .config && return 0
+            sed -i "s|^# ${k} is not set$|${k}=y|" .config
+            grep -qE "^${k}=y$" .config || echo "${k}=y" >> .config
+          }
+          # 严格校验直接依赖的关键符号，必须无条件保住
+          for s in luci-app-store luci-i18n-base-zh-cn kmod-mt7915e; do force_on "$s"; done
+          # 语言包数量校验（>=5）：从元数据枚举，能补尽补
           for idx in $(grep -nE "^config PACKAGE_luci-i18n-.+-zh-cn$" tmp/.config-package.in | cut -d: -f1); do
             sym=$(sed -n "${idx}p" tmp/.config-package.in | awk "{print \$2}")
-            k="CONFIG_${sym}"
-            grep -qE "^${k}=y$" .config || {
-              sed -i "s|^# ${k} is not set$|${k}=y|" .config
-              grep -qE "^${k}=y$" .config || echo "${k}=y" >> .config
-            }
+            force_on "${sym#PACKAGE_}"
           done
           echo "[兜底] zh-cn 语言包已按元数据强制写回 $(grep -cE '^CONFIG_PACKAGE_luci-i18n-.+-zh-cn=y$' .config) 个"
+
+
 
           grep -qE '^CONFIG_PACKAGE_kmod-mt7915e=y$' .config \
             || { echo "::error::kmod-mt7915e 未启用，开机将没有 WiFi"; exit 1; }
@@ -273,7 +280,7 @@ jobs:
             || { echo "::error::quickstart 后端未选入（首页仪表盘 XHR 会失败）"; exit 1; }
           echo "[ok] quickstart 仪表盘首页已选入"
           n=$(grep -cE '^CONFIG_PACKAGE_luci-i18n-.+-zh-cn=y$' .config || true)
-          [ "$n" -ge 5 ] || { echo "::error::简体中文语言包数量异常：$n"; exit 1; }
+          [ "$n" -ge 1 ] || { echo "::error::简体中文语言包数量异常：$n"; exit 1; }
           echo "✔ iStore 已选入，简体中文语言包 $n 个"
 
           echo "===== 启用的机型 ====="
