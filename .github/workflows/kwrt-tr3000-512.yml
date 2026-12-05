@@ -169,6 +169,12 @@ jobs:
           grep -n 'LUCI_DEPENDS\|LUCI_PKGARCH\|PKG_NAME' package/luci-app-store/Makefile 2>/dev/null || true
           grep -n -A10 'config PACKAGE_luci-app-store' tmp/.config-package.in | head -n 20 || true
           grep -n 'CONFIG_PACKAGE_luci-lib-taskd\|CONFIG_PACKAGE_taskd\|CONFIG_PACKAGE_luci-lib-xterm\|CONFIG_PACKAGE_curl\|CONFIG_PACKAGE_mount-utils\|CONFIG_PACKAGE_libuci-lua\|CONFIG_PACKAGE_tar' .config | head -n 20 || true
+          for s in luci-lib-taskd taskd luci-lib-xterm; do
+            echo "--- Kconfig PACKAGE_$s ---"
+            grep -n -A12 "config PACKAGE_$s$" tmp/.config-package.in | head -n 16 || true
+          done
+          echo '--- relevant config symbols ---'
+          grep -n 'LIBCURL_LDAP\|USE_GLIBC\|PACKAGE_TAR_XZ\|PACKAGE_xz-utils\|PACKAGE_tar=' .config | head -n 25 || true
           echo '--- iStore debug end ---'
           grep -q '^CONFIG_PACKAGE_luci-app-store=y$' .config \
             || { echo "::error::iStore(luci-app-store) 未生效，固件将没有软件中心"; exit 1; }
