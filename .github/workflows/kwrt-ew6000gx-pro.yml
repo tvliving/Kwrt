@@ -28,6 +28,9 @@ env:
   SLUG: ew6000gx
   # 设备包实际目录名是 ew6000gxpro；SLUG 保持 ew6000gx 以维持既有 artifact/Release 命名
   PACK_SLUG: ew6000gxpro
+  # ccache：缓存固定落在 openwrt/.ccache
+  CCACHE_MAXSIZE: 3G
+  CCACHE_COMPILERCHECK: content
 
 jobs:
   build:
@@ -65,6 +68,16 @@ jobs:
         run: |
           git clone -q --depth 1 -b openwrt-25.12 https://github.com/openwrt/openwrt openwrt
           echo "已克隆 openwrt-25.12"
+      - name: 恢复 ccache 缓存
+        id: ccache-restore
+        uses: actions/cache/restore@v4
+        with:
+          # rules.mk 把 CCACHE_DIR 钉在 $(TOPDIR)/.ccache，TOPDIR 即 openwrt
+          path: openwrt/.ccache
+          key: ccache-${{ env.TARGET }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ env.TARGET }}-
+
 
       - name: 注入设备包
         run: |
@@ -101,6 +114,7 @@ jobs:
           # IMAGEOPT/VERSIONOPT 不全开时 make defconfig 会把 CONFIG_VERSION_DIST 丢掉，
           # 产物名就会退回上游默认的 openwrt-*，这里固定成仓库名。
           printf 'CONFIG_IMAGEOPT=y\nCONFIG_VERSIONOPT=y\n' >> .config
+          echo "CONFIG_CCACHE=y" >> .config
           make defconfig
           sed -i '/^CONFIG_VERSION_DIST=/d' .config
           echo 'CONFIG_VERSION_DIST="Kwrt"' >> .config
@@ -184,6 +198,8 @@ jobs:
             exit 1
           fi
 
+          echo "===== ccache 统计 ====="
+          CCACHE_DIR="$PWD/.ccache" ccache -s 2>&1 | head -20 || true
       - name: 收集产物
         run: |
           mkdir -p out
@@ -316,3 +332,12 @@ jobs:
             - 运行记录：${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           files: out/*
           fail_on_unmatched_files: false
+
+      - name: 保存 ccache 缓存
+        # 缓存只增不减：key 带 run_id，restore-keys 前缀匹配上一次
+        if: success() || failure()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: openwrt/.ccache
+          key: ccache-${{ env.TARGET }}-${{ github.run_id }}
