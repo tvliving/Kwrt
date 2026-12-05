@@ -29,12 +29,24 @@ env:
   SUB: filogic
   NAME: MediaTek Filogic (Generic)
   MIN_DEVICES: '15'
+  # 拆分组数。改这里必须同步改 jobs.build.strategy.matrix.group 的取值列表
+  GROUPS: '6'
+  # 每组机型下限（按实际机型数/组数留余量）
+  MIN_DEVICES_PER_GROUP: '12'
   # ccache：OpenWrt 把 CCACHE_DIR 钉在 $(TOPDIR)/.ccache，即 openwrt/.ccache
   CCACHE_MAXSIZE: 3G
   CCACHE_COMPILERCHECK: content
 
 jobs:
   build:
+    name: build g${{ matrix.group }}
+    strategy:
+      # 一组失败不连坐其他组，产物还能出
+      fail-fast: false
+      matrix:
+        group: [0, 1, 2, 3, 4, 5]
+    env:
+      GROUP: ${{ matrix.group }}
     runs-on: ubuntu-latest
     timeout-minutes: 355
 
@@ -80,11 +92,12 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           # rules.mk 把 CCACHE_DIR 钉在 $(TOPDIR)/.ccache，TOPDIR 即 openwrt
+          # key 带组号：各组机型不同，避免并发 save 互相踩；restore 时同组优先
           path: openwrt/.ccache
-          key: ccache-${{ env.TARGET }}-${{ github.run_id }}
+          key: ccache-${{ env.TARGET }}-${{ github.run_id }}-g${{ matrix.group }}
           restore-keys: |
+            ccache-${{ env.TARGET }}-g${{ matrix.group }}-
             ccache-${{ env.TARGET }}-
-
 
       - name: 构建目录挂到大盘
         run: |
@@ -190,6 +203,55 @@ jobs:
           # 表现为 tmp/.config-package.in 里没有 PACKAGE_luci-app-store，
           # .config 写 =y 也会被静默丢弃
           rm -f tmp/.packageinfo tmp/.config-package.in
+          # ===== 机型分组：只保留本组机型，其余全部置 n =====
+          # 必须在 defconfig 之后做：defconfig 会按 target 重新展开 ALL_PROFILES，
+          # 提前改会被它覆盖回去。
+          python3 - "$GROUP" "$GROUPS" <<'PYEOF'
+          import sys
+          group, groups = int(sys.argv[1]), int(sys.argv[2])
+          prefix = "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_"
+          lines = open(".config", encoding="utf-8", errors="surrogateescape").readlines()
+
+          def dev_of(line):
+              s = line[2:] if line.startswith("# ") else line
+              if not s.startswith(prefix):
+                  return None
+              return s[len(prefix):].split("=")[0].split(" ")[0]
+
+          # 只统计当前真正启用（=y）的机型：已被排除的小闪存机型（is not set）不参与分组
+          enabled = sorted({d for l in lines
+                            if (d := dev_of(l)) and l.startswith(prefix) and l.rstrip().endswith("=y")})
+          all_devs = sorted({d for l in lines if (d := dev_of(l))})
+          total = len(enabled)
+          per, rem = divmod(total, groups)
+          if group < rem:
+              start, cnt = group * (per + 1), per + 1
+          else:
+              start, cnt = rem * (per + 1) + (group - rem) * per, per
+          keep = enabled[start:start + cnt]
+          keepset = set(keep)
+
+          # 非本组机型必须显式写 "# ... is not set"，不能直接删行；
+          # 删掉后 make defconfig 会按 target 默认值重新展开 ALL_PROFILES。
+          out = [l for l in lines if dev_of(l) is None]
+          out += ["%s%s=y\n" % (prefix, d) for d in keep]
+          out += ["# %s%s is not set\n" % (prefix, d) for d in all_devs if d not in keepset]
+          open(".config", "w", encoding="utf-8", errors="surrogateescape").writelines(out)
+          print("分组 %d/%d：启用机型共 %d 款，本组保留 %d 款（第 %d~%d 款）"
+                % (group + 1, groups, total, cnt, start + 1, start + cnt))
+          for d in keep:
+              print("   keep", d)
+          PYEOF
+          make defconfig
+
+          # ===== 本组机型校验 =====
+          n=$(grep -cE '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y$' .config || true)
+          echo "本组机型数: $n（下限 $MIN_DEVICES_PER_GROUP）"
+          grep -E '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y$' .config | head -5
+          [ "$n" -ge "$MIN_DEVICES_PER_GROUP" ] \
+            || { echo "::error::本组机型数不足，实际 $n（检查分组脚本）"; exit 1; }
+          grep -q '^CONFIG_TARGET_mediatek_filogic=y' .config || { echo "::error::target 未生效"; exit 1; }
+
           echo "CONFIG_CCACHE=y" >> .config
           make defconfig
           # 排除小闪存机型：Kwrt 全量 rootfs（内核+squashfs 约 54MB）装不进
@@ -329,7 +391,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: build-log-${{ env.TARGET }}
+          name: build-log-g${{ matrix.group }}-${{ env.TARGET }}
           path: |
             openwrt/build.log
             openwrt/logs/
@@ -369,52 +431,48 @@ jobs:
           path: out/
           retention-days: 14
 
-      - name: 发布 Release
+      - name: 发布 Release（分组并发安全版）
+        # 多组并发写同一 tag：softprops 建 tag 会互相 422，改用 gh CLI + --clobber
         if: ${{ github.event_name == 'schedule' || inputs.make_release != false }}
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -uo pipefail
-          TAG="kwrt-${{ env.TARGET }}-${{ env.DATE }}"
-          TITLE="Kwrt ${{ env.NAME }} (${{ env.DATE }})"
-          cat > notes.md <<NOTES
-          Kwrt ${{ env.NAME }} 自动编译（$TGT/$SUB）
-
-          - 源码: openwrt/openwrt \`openwrt-25.12\` + Kwrt \`devices/common\` 定制
-          - 配方目录: devices/$TARGET（官方 .config 原样，不在清单内不编译）
-          - 默认 IP: 10.0.0.1 / 用户名 root / 无密码
-          NOTES
-          echo "- 工作流: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" >> notes.md
-
-          # 并发上传大资产会触发 GitHub secondary rate limit，逐个上传 + 指数退避重试
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG 已存在，追加缺失资产"
-          else
-            for i in 1 2 3 4 5; do
-              gh release create "$TAG" --title "$TITLE" --notes-file notes.md && break
-              echo "创建 Release 失败（第 $i 次），等待重试"; sleep $((i * 20))
-            done
-          fi
-          gh release view "$TAG" >/dev/null || { echo "::error::Release $TAG 创建失败"; exit 1; }
-
-          total=0; failed=0
-          for f in out/*; do
-            total=$((total + 1))
-            ok=0
-            for i in 1 2 3 4 5; do
-              if gh release upload "$TAG" "$f" --clobber >/dev/null 2>&1; then ok=1; break; fi
-              sleep $((i * 10))
-            done
-            [ "$ok" -eq 1 ] || { echo "::warning::上传失败: $f"; failed=$((failed + 1)); }
+          tag="kwrt-${{ env.TARGET }}-${{ env.DATE }}"
+          title="Kwrt ${{ env.NAME }} (${{ env.DATE }})"
+          mkdir -p rel
+          shopt -s nullglob
+          for f in out/*.bin out/*.itb out/*.ubi out/*.tar out/*.img out/*.gz out/*.zip; do
+            cp -f "$f" rel/
           done
-          echo "资产总数: $total | 失败: $failed"
-          [ "$failed" -eq 0 ] || { echo "::error::$failed 个资产上传失败"; exit 1; }
+          # profiles.json / sha256sums 每组内容不同，加组号避免互相覆盖
+          cp -f out/sha256sums "rel/sha256sums-g${GROUP}" 2>/dev/null || true
+          cp -f out/profiles.json "rel/profiles-g${GROUP}.json" 2>/dev/null || true
+          echo "本组待发布: $(ls rel | wc -l) 个文件（tag: $tag）"
+          # 错开 0~25 秒降低并发建 tag 撞车概率
+          sleep $(( RANDOM % 25 ))
+          for i in 1 2 3 4 5; do
+            if ! gh release view "$tag" > /dev/null 2>&1; then
+              gh release create "$tag" --title "$title" --notes "见 Actions 运行记录 ${{ github.run_id }}" || true
+              sleep 3
+            fi
+            if gh release upload "$tag" rel/* --clobber; then
+              echo ">>> 上传成功（第 $i 次）"
+              exit 0
+            fi
+            echo ">>> 第 $i 次失败，$((i*30)) 秒后重试"
+            sleep $((i*30))
+          done
+          echo "::error::Release 资产上传仍失败（多为 GitHub 二次限流），产物已保留在 Actions artifact 里"
+          exit 1
 
       - name: 保存 ccache 缓存
-        # 缓存只增不减：key 带 run_id，restore-keys 前缀匹配上一次
-        if: success() || failure()
+        # 只让 g0 保存：各组编的包集合一致，一份缓存就够，全存会吃满 10GB 额度
+        if: matrix.group == 0 && (success() || failure())
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: openwrt/.ccache
-          key: ccache-${{ env.TARGET }}-${{ github.run_id }}
+          key: ccache-${{ env.TARGET }}-${{ github.run_id }}-g${{ matrix.group }}
