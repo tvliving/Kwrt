@@ -208,6 +208,22 @@ jobs:
           sed -i 's|_("NetworkGuide")|"网络向导"|' "$CTRL"
           grep -q '"网络向导"' "$CTRL" \
             || echo "::warning::NetworkGuide 标题写法与预期不同，可能仍显示英文"
+          # 6) 侧边栏菜单中文化：QuickStart（状态菜单）来自 vendor 的 menu.d json，
+          #    NetworkPort（网络菜单）来自 controller 的 _("NetworkPort")；两者词条未生效，
+          #    直接写死中文，与 NetworkGuide 同策略。
+          MENUJSON=package/luci-app-quickstart/root/usr/share/luci/menu.d/luci-app-quickstart.json
+          if [ -f "$MENUJSON" ]; then
+            sed -i 's/"title": "QuickStart"/"title": "快速启动"/' "$MENUJSON"
+            grep -q '"title": "快速启动"' "$MENUJSON" \
+              || echo "::warning::QuickStart 菜单标题写法与预期不同，可能仍显示英文"
+          else
+            echo "::warning::未找到 quickstart menu.d json，QuickStart 菜单未中文化"
+          fi
+          if [ -f "$CTRL" ]; then
+            sed -i 's|_("NetworkPort")|"网口配置"|' "$CTRL"
+            grep -q '"网口配置"' "$CTRL" \
+              || echo "::warning::NetworkPort 菜单标题写法与预期不同，可能仍显示英文"
+          fi
           echo "[ok] 单一首页 + 中文向导 + iStore 中文已对齐官方机型"
 
       - name: defconfig 并校验机型
