@@ -310,6 +310,15 @@ jobs:
         run: |
           set -o pipefail
           cd openwrt
+          # kiddin9 的 luci-base 覆盖了官方 luci-base，官方 HostBuild 不执行，
+          # 不会生成 po2lmo；但 kiddin9/my-default-settings 与 istore-zh.sh
+          # 内嵌中文词条都会调用它，缺失时会在编译阶段报 po2lmo: command not found
+          # （2026-12-06 实证）。直接从官方 luci feed 源码单独编译并放入 host bin。
+          if [ ! -x staging_dir/host/bin/po2lmo ]; then
+            make -C feeds/luci/modules/luci-base/src po2lmo
+            mkdir -p staging_dir/host/bin
+            cp -f feeds/luci/modules/luci-base/src/po2lmo staging_dir/host/bin/po2lmo
+          fi
           df -hT
           if ! make -j"$(( $(nproc) + 1 ))" 2>&1 | tee build.log; then
             echo "::warning::并行编译失败，取错误日志"
