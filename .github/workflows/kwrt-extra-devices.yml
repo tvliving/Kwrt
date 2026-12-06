@@ -310,23 +310,26 @@ jobs:
         run: |
           set -o pipefail
           cd openwrt
-          # 预构建 po2lmo（luci-base 的 host 工具）：kiddin9 的 my-default-settings
-          # 在 install 阶段直接调 po2lmo 生成 default.zh-cn.lmo，但没声明 host 工具依赖。
-          # 并行 make world 时 luci-base host-compile 可能还没完成 → po2lmo: command not found；
-          # 失败后单线程重跑 my-default-settings/compile 也不会带出 luci-base，同样失败。
-          # 这里先把 host 工具编好并加入 PATH，消除竞态（TR3000 成功就是因为 luci-base 恰好先编完）。
+          # po2lmo 是 luci-base 的 host 工具（纯 C 源码），kiddin9 的 my-default-settings 在
+          # install 阶段直接调用它生成 default.zh-cn.lmo。kconfig 递归环可能把 luci-base 压成 n，
+          # 让 world 不编它的 host 工具 → po2lmo: command not found。这里直接从源码用 host gcc
+          # 编出 po2lmo/jsmin 并放进 staging_dir/host/bin，不依赖 package 是否被选中。
           export PATH="$GITHUB_WORKSPACE/openwrt/staging_dir/host/bin:$PATH"
           if [ ! -x staging_dir/host/bin/po2lmo ]; then
-            for lb in feeds/kiddin9/luci-base feeds/luci/modules/luci-base; do
-              [ -f "$lb/Makefile" ] || continue
-              echo "[pre] 构建 $lb 的 host 工具（po2lmo）"
-              make -j1 "$lb/host/compile" 2>&1 | tail -20 || true
-              [ -x staging_dir/host/bin/po2lmo ] && break
+            LBSRC=""
+            for d in feeds/kiddin9/luci-base/src feeds/luci/modules/luci-base/src; do
+              [ -f "$d/Makefile" ] && [ -f "$d/po2lmo.c" ] && { LBSRC="$d"; break; }
             done
+            if [ -n "$LBSRC" ]; then
+              echo "[pre] 从源码编译 po2lmo: $LBSRC"
+              make -C "$LBSRC" clean po2lmo jsmin
+              mkdir -p staging_dir/host/bin
+              cp -f "$LBSRC/po2lmo" "$LBSRC/jsmin" staging_dir/host/bin/
+            fi
           fi
           [ -x staging_dir/host/bin/po2lmo ] \
             && echo "[ok] po2lmo 已就绪" \
-            || echo "::warning::po2lmo 仍缺失，my-default-settings 可能失败"
+            || { echo "::error::po2lmo 编译失败，my-default-settings 会中断构建"; exit 1; }
           df -hT
           rm -f build.log
           ok=0
