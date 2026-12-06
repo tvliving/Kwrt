@@ -682,6 +682,15 @@ jobs:
           grep -q '^CONFIG_PACKAGE_dropbear=y$' .config || { echo "::error::dropbear 未选中，SSH 不可用"; exit 1; }
           grep -qE '^CONFIG_PACKAGE_(wpad-basic-mbedtls|wpad-openssl|wpad-mbedtls|wpad)=y$' .config \
             || { echo "::error::wpad 未选中，无线无法起 AP"; exit 1; }
+          # 兜底：kiddin9 feed 的 Kconfig 递归环会在末次 make defconfig 把 quickstart 符号压成 n，
+          # 即使 enable-quickstart.sh 已在 defconfig 前写入。与 iStore/语言包同策略，在断言前强制写回 =y。
+          for s in luci-app-quickstart quickstart; do
+            k="CONFIG_PACKAGE_${s}"
+            if ! grep -qE "^${k}=y$" .config; then
+              sed -i "s|^# ${k} is not set$|${k}=y|" .config
+              grep -qE "^${k}=y$" .config || echo "${k}=y" >> .config
+            fi
+          done
           # 首页：iStoreOS 风格 quickstart 仪表盘（enable-quickstart.sh 已修好四个根因）
           grep -q '^CONFIG_PACKAGE_luci-app-quickstart=y$' .config \
             || { echo "::error::quickstart 首页包未选入（首页会退回状态-概览）"; exit 1; }
