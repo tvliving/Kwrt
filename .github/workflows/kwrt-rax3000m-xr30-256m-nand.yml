@@ -351,7 +351,7 @@ jobs:
             grep -qE "^${k}=y$" .config || echo "${k}=y" >> .config
           }
           # 严格校验直接依赖的关键符号，必须无条件保住
-          for s in luci-app-store luci-i18n-base-zh-cn kmod-mt7915e; do force_on "$s"; done
+          for s in luci-app-store luci-i18n-base-zh-cn kmod-mt7915e luci-theme-vantage; do force_on "$s"; done
           # 语言包数量校验（>=5）：从元数据枚举，能补尽补
           for idx in $(grep -nE "^config PACKAGE_luci-i18n-.+-zh-cn$" tmp/.config-package.in | cut -d: -f1); do
             sym=$(sed -n "${idx}p" tmp/.config-package.in | awk "{print \$2}")
