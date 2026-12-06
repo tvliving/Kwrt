@@ -239,6 +239,23 @@ jobs:
         run: |
           set -o pipefail
           cd openwrt
+          # 预构建 po2lmo（luci-base 的 host 工具）：kiddin9 的 my-default-settings
+          # 在 install 阶段直接调 po2lmo 生成 default.zh-cn.lmo，但没声明 host 工具依赖。
+          # 并行 make world 时 luci-base host-compile 可能还没完成 → po2lmo: command not found；
+          # 失败后单线程重跑 my-default-settings/compile 也不会带出 luci-base，同样失败。
+          # 这里先把 host 工具编好并加入 PATH，消除竞态（TR3000 成功就是因为 luci-base 恰好先编完）。
+          export PATH="$GITHUB_WORKSPACE/openwrt/staging_dir/host/bin:$PATH"
+          if [ ! -x staging_dir/host/bin/po2lmo ]; then
+            for lb in feeds/kiddin9/luci-base feeds/luci/modules/luci-base; do
+              [ -f "$lb/Makefile" ] || continue
+              echo "[pre] 构建 $lb 的 host 工具（po2lmo）"
+              make -j1 "$lb/host/compile" 2>&1 | tail -20 || true
+              [ -x staging_dir/host/bin/po2lmo ] && break
+            done
+          fi
+          [ -x staging_dir/host/bin/po2lmo ] \
+            && echo "[ok] po2lmo 已就绪" \
+            || echo "::warning::po2lmo 仍缺失，my-default-settings 可能失败"
           df -hT
           make -j"$(( $(nproc) + 1 ))" 2>&1 | tee build.log || {
             echo "::warning::并行编译失败，单线程 V=s 复现以保留完整错误"
