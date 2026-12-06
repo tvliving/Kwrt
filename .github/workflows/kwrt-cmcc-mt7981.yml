@@ -293,6 +293,7 @@ jobs:
             force_on "${sym#PACKAGE_}"
           done
           echo "[兜底] zh-cn 语言包已按元数据强制写回 $(grep -cE '^CONFIG_PACKAGE_luci-i18n-.+-zh-cn=y$' .config) 个"
+          for s in luci luci-base uhttpd uhttpd-mod-ubus; do force_on "$s"; done
 
 
 
