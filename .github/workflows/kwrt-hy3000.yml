@@ -223,6 +223,11 @@ jobs:
             # store 有 depends on !(PACKAGE_TAR_XZ) || PACKAGE_xz-utils：
             # tar 被依赖带入后 TAR_XZ 默认=y，xz-utils 不装的话 store 会被压成不可见
             echo "CONFIG_PACKAGE_xz-utils=y"
+            # quickstart 首页仪表盘：enable-quickstart.sh 的选包（QS 7/7）写在前一步，
+            # 会被「注入 HY3000 机型」的 cp -f devices/common/.config 整体覆盖，
+            # 必须在这里重新显式选入，否则最终 defconfig 后符号直接丢失（2026-12-06 实证）
+            echo "CONFIG_PACKAGE_luci-app-quickstart=y"
+            echo "CONFIG_PACKAGE_quickstart=y"
           } >> .config
           # 语言开关：luci.mk 里 luci-i18n-*-zh-cn 的 DEFAULT:=LUCI_LANG_zh_Hans，
           # 不设这个开关，枚举的 zh-cn =y 会被 default 压成 n（zh 数量归 0）
@@ -241,7 +246,8 @@ jobs:
             grep -qE "^${k}=y$" .config || echo "${k}=y" >> .config
           }
           # 严格校验直接依赖的关键符号，必须无条件保住
-          for s in luci-app-store luci-i18n-base-zh-cn kmod-mt7915e; do force_on "$s"; done
+          for s in luci-app-store luci-i18n-base-zh-cn kmod-mt7915e \
+                   luci-app-quickstart quickstart; do force_on "$s"; done
           # 语言包数量校验（>=5）：从元数据枚举，能补尽补
           for idx in $(grep -nE "^config PACKAGE_luci-i18n-.+-zh-cn$" tmp/.config-package.in | cut -d: -f1); do
             sym=$(sed -n "${idx}p" tmp/.config-package.in | awk "{print \$2}")
