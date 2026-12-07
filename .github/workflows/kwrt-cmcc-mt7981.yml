@@ -199,6 +199,28 @@ jobs:
           fx=$(find "$GITHUB_WORKSPACE" -maxdepth 3 -name fix-istore-lang.sh 2>/dev/null | head -1)
           if [ -n "$fx" ]; then bash "$fx" .; else echo "::warning::未找到 fix-istore-lang.sh，iStore 语言未处理"; fi
 
+      - name: 修复 LuCI 入口（25.12 ucode dispatch）
+        # LuCI 25.12 改走 ucode dispatcher：uhttpd 默认配置残留 lua_prefix 指向
+        # 不存在的 uhttpd.lua，会抢先匹配 /cgi-bin/luci 导致 404（看着像没 luci/主题/iStore）。
+        # 首启 uci-defaults 删除 lua_prefix、写回 ucode_prefix，和 ruijie-5in1 同一套已验证修复。
+        run: |
+          cd openwrt
+          set -euo pipefail
+          D=files/etc/uci-defaults
+          mkdir -p "$D"
+          cat > "$D/96-luci-uhttpd" <<'EOS'
+          #!/bin/sh
+          uci -q del_list uhttpd.main.lua_prefix='/cgi-bin/luci=/usr/lib/lua/luci/sgi/uhttpd.lua'
+          uci -q del_list uhttpd.main.ucode_prefix='/cgi-bin/luci=/usr/share/ucode/luci/uhttpd.uc'
+          uci -q add_list uhttpd.main.ucode_prefix='/cgi-bin/luci=/usr/share/ucode/luci/uhttpd.uc'
+          uci commit uhttpd
+          exit 0
+          EOS
+          chmod 755 "$D/96-luci-uhttpd"
+          grep -q 'ucode_prefix' "$D/96-luci-uhttpd" \
+            || { echo "::error::LuCI uhttpd 入口脚本未生成"; exit 1; }
+          echo ">>> LuCI 入口修复已注入（首启写 ucode_prefix）"
+
       - name: defconfig 并校验机型
         run: |
           cd openwrt
@@ -265,7 +287,7 @@ jobs:
             # nginx-ssl，defconfig 后 luci-nginx/uhttpd 双双丢失 → SSH 能进、Web 打不开。
             # 统一改标准 uhttpd，显式选入整条依赖链（DEPENDS 不会自动带包）。
             for p in luci luci-base luci-mod-admin-full uhttpd uhttpd-mod-ubus \
-                     luci-theme-bootstrap; do
+                     luci-theme-bootstrap rpcd-mod-luci; do
               echo "CONFIG_PACKAGE_${p}=y"
             done
             echo "# CONFIG_PACKAGE_luci-nginx is not set"
@@ -293,7 +315,7 @@ jobs:
             force_on "${sym#PACKAGE_}"
           done
           echo "[兜底] zh-cn 语言包已按元数据强制写回 $(grep -cE '^CONFIG_PACKAGE_luci-i18n-.+-zh-cn=y$' .config) 个"
-          for s in luci luci-base uhttpd uhttpd-mod-ubus; do force_on "$s"; done
+          for s in luci luci-base uhttpd uhttpd-mod-ubus rpcd-mod-luci; do force_on "$s"; done
 
 
 
@@ -306,10 +328,10 @@ jobs:
             grep -qE "^CONFIG_PACKAGE_${s}=y$" .config \
               || { echo "::error::${s} 未生效（iStore 或中文包会缺失）"; exit 1; }
           done
-          # 后台硬断言：luci/uhttpd 任一缺失都会导致 SSH 能进、Web 打不开
-          for s in luci luci-base uhttpd uhttpd-mod-ubus; do
+          # 后台硬断言：luci/uhttpd/rpcd-mod-luci 任一缺失都会导致 SSH 能进、Web 打不开
+          for s in luci luci-base uhttpd uhttpd-mod-ubus rpcd-mod-luci; do
             grep -qE "^CONFIG_PACKAGE_${s}=y$" .config \
-              || { echo "::error::${s} 未生效（LuCI 后台会进不去）"; exit 1; }
+              || { echo "::error::${s} 未生效（LuCI 后台/主题/iStore 会进不去）"; exit 1; }
           done
           if grep -qE '^CONFIG_PACKAGE_luci-nginx=y$' .config; then
             echo "::error::luci-nginx 与 uhttpd 冲突，二者只能选一"; exit 1
