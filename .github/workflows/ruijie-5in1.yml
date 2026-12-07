@@ -46,7 +46,9 @@ concurrency:
 env:
   TZ: Asia/Shanghai
   DIST: 'Kwrt'
-  PREFIX: 'kwrt'
+  # 不能叫 PREFIX：OpenWrt 包 Makefile 的 PREFIX ?= /usr 会继承环境值，
+  # 25.12 libbpf 会把库装进 kwrt/lib，Package/install 却找 usr/lib → 编译失败。
+  REL_PREFIX: 'kwrt'
   VERSION: '25.12'
   THEME: 'vantage'
   HOME_APP: 'standard'
@@ -572,6 +574,27 @@ jobs:
           grep -q 'HE80' "$F" || { echo "::error::99-wifi-boost 归一化后仍无 HE80"; exit 1; }
           echo ">>> 99-wifi-boost 已统一为 HE80"
 
+      - name: 修复 LuCI 入口（25.12 ucode dispatch）
+        if: steps.pick.outputs.selected != 'false' && steps.packcheck.outputs.selected != 'false'
+        run: |
+          set -euo pipefail
+          D=openwrt/files/etc/uci-defaults
+          mkdir -p "$D"
+          cat > "$D/96-luci-uhttpd" <<'EOS'
+          #!/bin/sh
+          # LuCI 25.12 用 ucode dispatcher；uhttpd 默认配置里残留的 lua_prefix
+          # 指向不存在的 uhttpd.lua，会抢先匹配 /cgi-bin/luci 导致 404。
+          uci -q del_list uhttpd.main.lua_prefix='/cgi-bin/luci=/usr/lib/lua/luci/sgi/uhttpd.lua'
+          uci -q del_list uhttpd.main.ucode_prefix='/cgi-bin/luci=/usr/share/ucode/luci/uhttpd.uc'
+          uci -q add_list uhttpd.main.ucode_prefix='/cgi-bin/luci=/usr/share/ucode/luci/uhttpd.uc'
+          uci commit uhttpd
+          exit 0
+          EOS
+          chmod 755 "$D/96-luci-uhttpd"
+          grep -q 'ucode_prefix' "$D/96-luci-uhttpd" \
+            || { echo "::error::LuCI uhttpd 入口脚本未生成"; exit 1; }
+          echo ">>> LuCI 入口修复已注入（首启写 ucode_prefix）"
+
       - name: 收敛到单一机型 + 校验（主题 / 商店 / 中文 / WiFi）
         if: steps.pick.outputs.selected != 'false' && steps.packcheck.outputs.selected != 'false'
         run: |
@@ -709,6 +732,8 @@ jobs:
         if: steps.pick.outputs.selected != 'false' && steps.packcheck.outputs.selected != 'false'
         run: |
           cd openwrt
+          # 防御：残留的 PREFIX 环境会把包文件装到 kwrt/... 而不是 usr/...
+          unset PREFIX || true
           export CCACHE_DIR CCACHE_MAXSIZE CCACHE_COMPRESS CCACHE_NOHASHDIR
           mkdir -p "$CCACHE_DIR"
           ccache -s 2>/dev/null || true
@@ -778,9 +803,9 @@ jobs:
             [ -e "$f" ] || continue
             b=$(basename "$f")
             case "$b" in
-              "$PREFIX"-*) : ;;
-              openwrt-*) mv -f "$f" "out/${PREFIX}-${b#openwrt-}" ;;
-              mediatek-*) mv -f "$f" "out/${PREFIX}-${b}" ;;
+              "$REL_PREFIX"-*) : ;;
+              openwrt-*) mv -f "$f" "out/${REL_PREFIX}-${b#openwrt-}" ;;
+              mediatek-*) mv -f "$f" "out/${REL_PREFIX}-${b}" ;;
             esac
           done
           # 同一镜像可能同时存在 openwrt- 前缀与发行版前缀两份，只留发行版那份
@@ -790,7 +815,7 @@ jobs:
             case "$b" in
               openwrt-*)
                 base=${b#openwrt-}
-                if [ -e "out/${PREFIX}-$base" ]; then rm -f "$f"; fi
+                if [ -e "out/${REL_PREFIX}-$base" ]; then rm -f "$f"; fi
                 ;;
             esac
           done
@@ -804,7 +829,7 @@ jobs:
           if ls out/ | grep -qiE 'preloader|bl31|\.fip$|gpt|recovery'; then
             echo "::error::产物里出现引导工件，拒绝发布"; ls out; exit 1
           fi
-          ls out | grep -q "^${PREFIX}-" || { echo "::error::产物名不是 ${PREFIX}- 前缀"; ls out; exit 1; }
+          ls out | grep -q "^${REL_PREFIX}-" || { echo "::error::产物名不是 ${REL_PREFIX}- 前缀"; ls out; exit 1; }
 
           # 端到端校验：无线驱动 / 主题 / iStore / 中文必须真的在最终 rootfs 里。
           # 本步骤开了 nullglob + set -u，两个坑必须避开：
@@ -849,7 +874,7 @@ jobs:
             ls -lh out || true
           else
             miss=0
-            for k in $WIFI_PKGS luci-app-store "luci-theme-${THEME}" luci-i18n-base-zh-cn; do
+            for k in $WIFI_PKGS luci-base uhttpd rpcd-mod-luci luci-app-store "luci-theme-${THEME}" luci-i18n-base-zh-cn; do
               if grep -qx "$k" "$PKGS"; then
                 echo "  [ok] $k"
               else
@@ -924,7 +949,7 @@ jobs:
         run: |
           set -uo pipefail
           DATE=$(TZ=Asia/Shanghai date +%Y%m%d)
-          TAG="${PREFIX}-${VERSION}-${DATE}"
+          TAG="${REL_PREFIX}-${VERSION}-${DATE}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             TAG="${TAG}-r${GITHUB_RUN_NUMBER}"
           fi
