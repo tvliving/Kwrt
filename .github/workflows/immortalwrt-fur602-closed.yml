@@ -330,7 +330,7 @@ jobs:
           if-no-files-found: error
 
       - name: 发布 Release
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.make_release == true || inputs.make_release == 'true' || inputs.make_release == '' }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.make_release == 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -339,8 +339,8 @@ jobs:
           B="$(pwd)/bin/targets/mediatek/filogic"
           TAG="${TAG_PREFIX}-$(date +%Y.%m.%d)-${GITHUB_RUN_NUMBER}"
           echo "TAG=$TAG"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" \
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
               --title "HONOR FUR-602 · ImmortalWrt 24.10 (6.6.95 闭源 WiFi) · $(date +%Y-%m-%d)" \
               --notes "$(cat <<'EOF'
           ## HONOR FUR-602 / FUR-603 (MT7981B 128M)
@@ -367,15 +367,15 @@ jobs:
           EOF
           )"
           else
-            gh release edit "$TAG" --title "HONOR FUR-602 · $(date +%Y-%m-%d)" || true
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "HONOR FUR-602 · $(date +%Y-%m-%d)" || true
           fi
           # 多文件上传遇 GitHub 次级限速时重试
           for i in 1 2 3 4 5; do
-            if gh release upload "$TAG" "$B"/*honor_fur-602* --clobber; then
+            if gh release upload "$TAG" "$B"/*honor_fur-602* --clobber --repo "$GITHUB_REPOSITORY"; then
               echo ">>> 已发布/更新: $TAG"
               break
             fi
             echo ">>> 第 $i 次上传失败/撞限速，60s 后重试"
             sleep 60
           done
-          gh release upload "$TAG" "$B"/*honor_fur-602* --clobber
+          gh release upload "$TAG" "$B"/*honor_fur-602* --clobber --repo "$GITHUB_REPOSITORY"
