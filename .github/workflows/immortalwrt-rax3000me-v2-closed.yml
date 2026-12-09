@@ -1,0 +1,850 @@
+# 6.6 仓库 · CMCC RAX3000M-e V2（官方源码 + 仅改交换机；argon + iStore）
+#
+# 与默认版（rax3000me）完全同源：本仓库 `openwrt-24.10-6.6`。
+# 唯一差异是交换机部分 —— TTL 日志：
+#   `an8855 mdio-bus:01: Couldn't get our reset line / probe failed -16`
+# 原因：官方 mt7981b-cmcc-rax3000me.dts include 的 mt7981b-cmcc-rax3000m.dts 里，
+# MT7531（switch@1f）与 AN8855 都写了 `reset-gpios = <&pio 39>`，MT7531 先 probe
+# 就占住 GPIO，AN8855 拿到 -EBUSY，lan1-3 全废。
+# 本版只在树内 DTS 末尾追加一条覆盖 `&switch { status = "disabled"; }`，
+# 其余（设备块 / U-Boot 变体 / 内核驱动 / 主题市场）全部保持与默认版一致。
+#
+# 产物：同默认版（sysupgrade.itb + nand-ddr3 fip/preloader）
+
+name: '[闭源WiFi] ImmortalWrt RAX3000Me V2 (AN8855) 编译'
+
+on:
+  schedule:
+    # 北京时间每周一 08:30 = UTC 00:30
+    - cron: '30 0 * * 1'
+  workflow_dispatch:
+    inputs:
+      make_release:
+        description: '编译完成后发布 Release'
+        type: boolean
+        default: true
+  push:
+    branches: [openwrt-24.10-6.6]
+    paths:
+      - '.github/workflows/immortalwrt-rax3000me-v2.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rax3000me-v2
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Shanghai
+  DIST: ImmortalWrt
+  PREFIX: immortalwrt
+  VERSION: '6.6'
+  THEME: argon
+  DEVICE: cmcc_rax3000me
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 1500M
+  CCACHE_COMPRESS: 'true'
+  CCACHE_NOHASHDIR: 'true'
+
+jobs:
+  build:
+    name: 🏗️ RAX3000M-e V2（官方 25.12 + AN8855 独占 reset）
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: 检出构建仓库
+        uses: actions/checkout@v4
+        with:
+          repository: s9xxx/immortalwrt-mt798x-6.6
+          ref: openwrt-24.10-6.6
+
+      - name: 释放磁盘空间并加大 swap
+        run: |
+          df -h / | tail -1
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache /usr/local/share/boost \
+                      /usr/local/lib/node_modules /usr/lib/jvm \
+                      /usr/share/swift /usr/share/miniconda /usr/share/rust \
+                      /usr/share/kotlinc /usr/share/gradle-* /opt/az \
+                      /opt/microsoft /usr/local/aws-cli /usr/local/.ghcup \
+                      /etc/mysql /etc/php /usr/local/go /opt/pipx 2>/dev/null || true
+          sudo systemctl stop docker docker.socket containerd 2>/dev/null || true
+          sudo rm -rf /var/lib/docker /var/lib/containerd 2>/dev/null || true
+          sudo rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* 2>/dev/null || true
+          sudo apt-get clean 2>/dev/null || true
+          sudo swapoff -a 2>/dev/null || true
+          sudo rm -f /swapfile 2>/dev/null || true
+          if sudo fallocate -l 4G /swapfile 2>/dev/null; then
+            sudo chmod 600 /swapfile
+            sudo mkswap /swapfile >/dev/null 2>&1 && sudo swapon /swapfile
+          fi
+          df -h / | tail -1
+          free -h
+
+      - name: 安装编译依赖
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo -E apt-get update -qq -o Acquire::Retries=3 || sudo -E apt-get update -qq
+          sudo -E apt-get install -y --no-install-recommends \
+            build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
+            gettext git libncurses5-dev libssl-dev libelf-dev python3-setuptools \
+            rsync swig unzip zlib1g-dev file wget dwarves llvm python3-pyelftools \
+            libpython3-dev aria2 jq ccache rename device-tree-compiler \
+            libgmp3-dev libmpc-dev pahole libdw-dev zstd \
+            autoconf automake autopoint binutils bzip2 cpio curl genisoimage \
+            gperf haveged help2man intltool libc6-dev-i386 libfuse-dev \
+            libglib2.0-dev libltdl-dev libmpfr-dev libncurses-dev \
+            libncursesw5-dev libreadline-dev libtool libxslt1-dev lrzsz \
+            ninja-build p7zip p7zip-full patch pkgconf python3-ply \
+            python3-docutils qemu-utils scons squashfs-tools subversion texinfo \
+            uglifyjs upx-ucl vim xxd
+          sudo timedatectl set-timezone "Asia/Shanghai"
+          ccache --version | head -1 || true
+
+      - name: 准备源码树（本仓库 openwrt-24.10-6.6，已内置 cmcc_rax3000me）
+        run: |
+          rm -rf openwrt .owrt-src
+          for i in 1 2 3; do
+            git clone -q --depth 1 -b openwrt-24.10-6.6 \
+              "https://github.com/${GITHUB_REPOSITORY}" .owrt-src && break
+            echo "::warning::clone 第 $i 次失败，重试"
+            rm -rf .owrt-src
+            sleep 10
+          done
+          [ -d .owrt-src ] || { echo "::error::本仓库源码克隆失败"; exit 1; }
+          mv .owrt-src openwrt
+          cd openwrt
+          echo ">>> 源码树：$(git rev-parse --short HEAD)（$(git log -1 --format=%cd --date=short)）"
+          # 本仓库（immortalwrt-mt798x-6.6 fork）已内置该机型支持，逐项确认
+          test -f target/linux/mediatek/dts/mt7981b-cmcc-rax3000me.dts \
+            || { echo "::error::缺 mt7981b-cmcc-rax3000me.dts"; exit 1; }
+          grep -q 'define Device/cmcc_rax3000me' target/linux/mediatek/image/filogic.mk \
+            || { echo "::error::filogic.mk 缺 Device/cmcc_rax3000me"; exit 1; }
+          grep -q 'U-Boot/mt7981_cmcc_rax3000me-nand-ddr3' package/boot/uboot-mediatek/Makefile \
+            || { echo "::error::uboot-mediatek 缺 cmcc_rax3000me-nand-ddr3"; exit 1; }
+          test -f target/linux/mediatek/files-6.6/drivers/net/dsa/an8855.c \
+            || { echo "::error::缺 AN8855 DSA 驱动"; exit 1; }
+          echo "✔ 本仓库设备支持已就位（DTS + 设备块 + U-Boot 变体 + AN8855 驱动）"
+
+      - name: 修补上游 libsepol / libselinux 3.5 的 InstallDev（公共头与 .pc）
+        run: |
+          set -euo pipefail
+          cd openwrt
+          python3 - <<'PY'
+          import io
+          import os
+          import re
+
+          # 本仓库 6.6 树的 libsepol / libselinux 都是 3.5，InstallDev 统一从
+          # $(PKG_INSTALL_DIR)/usr/include/* 与 usr/lib/pkgconfig/<name>.pc 取文件。
+          # 但 3.10 的 make install 并不稳定地把公共头落地：
+          #   libsepol 公共头在 include/sepol（src/*.h 全是私有头，没有 sepol.h）
+          #   libselinux 公共头在 include/selinux
+          #   .pc 由 make all 生成在 src/<name>.pc
+          # 只修 libsepol 会先报 sepol/sepol.h: No such file or directory，
+          # 修完后 libselinux 的 InstallDev 又以同样方式失败。两个包一起修：
+          # 原 ipkg-install 拷贝保留但吞掉缺失错误，再无条件从构建目录补全套公共头/.pc。
+          def fix(path, name, hdr):
+              s = io.open(path, encoding='utf-8').read()
+              old_hdr = '\t$(CP) $(PKG_INSTALL_DIR)/usr/include/* $(1)/usr/include/'
+              new_hdr = ('\t$(CP) $(PKG_INSTALL_DIR)/usr/include/* $(1)/usr/include/ 2>/dev/null || true\n'
+                         '\t$(CP) $(PKG_BUILD_DIR)/%s $(1)/usr/include/' % hdr)
+              old_pc = ('\t$(INSTALL_DATA) $(PKG_INSTALL_DIR)/usr/lib/pkgconfig/%s.pc '
+                        '$(1)/usr/lib/pkgconfig/') % name
+              new_pc = ('\t$(INSTALL_DATA) $(PKG_INSTALL_DIR)/usr/lib/pkgconfig/%s.pc '
+                        '$(1)/usr/lib/pkgconfig/ 2>/dev/null || true\n'
+                        '\t$(INSTALL_DATA) $(PKG_BUILD_DIR)/src/%s.pc '
+                        '$(1)/usr/lib/pkgconfig/') % (name, name)
+              n = 0
+              if old_hdr in s:
+                  s = s.replace(old_hdr, new_hdr, 1)
+                  n += 1
+              if old_pc in s:
+                  s = s.replace(old_pc, new_pc, 1)
+                  n += 1
+              io.open(path, 'w', encoding='utf-8').write(s)
+              print('>>> %s: patched %d places (headers + .pc)' % (name, n))
+              return n
+
+          a = fix('package/libs/libsepol/Makefile', 'libsepol', 'include/sepol')
+          b = fix('package/libs/libselinux/Makefile', 'libselinux', 'include/selinux')
+          # libselinux 3.10 的 utils/Makefile 用 `-lsepol` 链接 sefcontext_compile，
+          # 但 OpenWrt master 的 TARGET_LDFLAGS 不含 -L$(STAGING_DIR)/usr/lib，
+          # 现存的那个 -L 又出现在 -lsepol 之后，链接器从左到右解析时找不到 libsepol。
+          p = 'package/libs/libselinux/Makefile'
+          s = io.open(p, encoding='utf-8').read()
+          line = 'TARGET_LDFLAGS += -L$(STAGING_DIR)/usr/lib'
+          if line not in s and 'define Build/Compile' in s:
+              s = s.replace('define Build/Compile', line + '\n\n' + 'define Build/Compile', 1)
+              io.open(p, 'w', encoding='utf-8').write(s)
+              print('>>> libselinux: added TARGET_LDFLAGS -L staging/usr/lib')
+          # 3.10 的 make install 落库路径不稳，InstallDev 再从构建目录兜底拷静态库
+          p = 'package/libs/libsepol/Makefile'
+          s = io.open(p, encoding='utf-8').read()
+          needle = '\t$(CP) $(PKG_INSTALL_DIR)/usr/lib/* $(1)/usr/lib/'
+          add = (needle + ' 2>/dev/null || true\n'
+                 '\t$(CP) $(PKG_BUILD_DIR)/src/libsepol.a $(1)/usr/lib/ 2>/dev/null || true')
+          if needle in s and add not in s:
+              s = s.replace(needle, add, 1)
+              io.open(p, 'w', encoding='utf-8').write(s)
+              print('>>> libsepol: staged libsepol.a fallback from build dir')
+          # mtd-utils configure 探测到 staging 的 libselinux.pc 会自动打开
+          # SELinux 支持并链接 -lselinux；但 3.9/3.10 的 InstallDev 不落
+          # libselinux.so，mkfs.ubifs 链接报 cannot find -lselinux。本固件
+          # 不需要 SELinux xattr，显式关闭这个可选探测。
+          p = 'package/utils/mtd-utils/Makefile'
+          s = io.open(p, encoding='utf-8').read()
+          anchor = 'include $(INCLUDE_DIR)/package.mk'
+          line = 'CONFIGURE_ARGS += --without-selinux'
+          if line not in s and anchor in s:
+              s = s.replace(anchor, anchor + '\n' + line, 1)
+              io.open(p, 'w', encoding='utf-8').write(s)
+              print('>>> mtd-utils: --without-selinux (libselinux.pc auto-probe)')
+          # libbpf 1.6.2：Build/Install 必须定义在 include package.mk **之后**（package.mk 里是
+          # `Build/Install=$(if $(PKG_INSTALL),$(call Build/Install/Default,))` 无条件赋值）。
+          # 但实测它的 `make install` 在交叉环境下可能一个文件都不落地（ipkg-install 全空，
+          # 连 usr/include/bpf/*.h 都没有，InstallDev 直接 cp cannot stat）。
+          # 因此这里不再依赖上游 install 目标：先 make all，再自己把产物拷进 PKG_INSTALL_DIR。
+          p = 'package/libs/libbpf/Makefile'
+          if os.path.exists(p):
+              s = io.open(p, encoding='utf-8').read()
+              block = (
+                  'define Build/Install\n'
+                  '\t+$(MAKE) $(PKG_JOBS) -C $(PKG_BUILD_DIR)/$(MAKE_PATH) $(TARGET_CONFIGURE_OPTS) $(MAKE_FLAGS) all\n'
+                  '\t$(INSTALL_DIR) $(PKG_INSTALL_DIR)/usr/lib $(PKG_INSTALL_DIR)/usr/include/bpf $(PKG_INSTALL_DIR)/usr/lib/pkgconfig\n'
+                  '\t-$(CP) $(PKG_BUILD_DIR)/$(MAKE_PATH)/libbpf.so* $(PKG_INSTALL_DIR)/usr/lib/\n'
+                  '\t-$(CP) $(PKG_BUILD_DIR)/$(MAKE_PATH)/libbpf.a $(PKG_INSTALL_DIR)/usr/lib/\n'
+                  '\t-$(CP) $(PKG_BUILD_DIR)/$(MAKE_PATH)/*.h $(PKG_INSTALL_DIR)/usr/include/bpf/\n'
+                  '\t-$(CP) $(PKG_BUILD_DIR)/$(MAKE_PATH)/libbpf.pc $(PKG_INSTALL_DIR)/usr/lib/pkgconfig/\n'
+                  '\t@ls $(PKG_INSTALL_DIR)/usr/lib/libbpf.so* >/dev/null 2>&1 || { \\\n'
+                  '\t\techo "ERROR: libbpf 没编出 .so，构建目录内容如下："; \\\n'
+                  '\t\tls -la $(PKG_BUILD_DIR)/$(MAKE_PATH) | head -30; exit 1; }\n'
+                  'endef\n')
+              anchor = 'include $(INCLUDE_DIR)/nls.mk\n'
+              if 'define Build/Install\n' in s:
+                  s = re.sub(r'define Build/Install\n(?:\t.*\n)+endef\n', '', s, count=1)
+              if anchor in s:
+                  s = s.replace(anchor, anchor + '\n' + block, 1)
+              # InstallDev 也从构建目录兜底（上游从 ipkg-install 拷，空目录必炸）
+              s = s.replace(
+                  '\t$(CP) $(PKG_INSTALL_DIR)/usr/include/bpf/*.h $(1)/usr/include/bpf/',
+                  '\t$(CP) $(PKG_INSTALL_DIR)/usr/include/bpf/*.h $(1)/usr/include/bpf/ 2>/dev/null \\\n'
+                  '\t\t|| $(CP) $(PKG_BUILD_DIR)/$(MAKE_PATH)/*.h $(1)/usr/include/bpf/')
+              s = s.replace(
+                  '\t$(CP) $(PKG_INSTALL_DIR)/usr/lib/libbpf.{a,so*} \\\n\t\t$(1)/usr/lib/',
+                  '\t$(CP) $(PKG_INSTALL_DIR)/usr/lib/libbpf.{a,so*} \\\n\t\t$(1)/usr/lib/ 2>/dev/null \\\n'
+                  '\t\t|| $(CP) $(PKG_BUILD_DIR)/$(MAKE_PATH)/libbpf.{a,so*} $(1)/usr/lib/')
+              io.open(p, 'w', encoding='utf-8').write(s)
+              print('>>> libbpf: 自建 Build/Install（不依赖上游 install）+ InstallDev 兜底')
+          if a != 2 or b != 2:
+              raise SystemExit('::error::libsepol/libselinux InstallDev patch incomplete')
+          PY
+          grep -q 'PKG_BUILD_DIR)/include/sepol' package/libs/libsepol/Makefile \
+            || { echo "::error::libsepol 公共头补丁未生效"; exit 1; }
+          grep -q 'PKG_BUILD_DIR)/src/libselinux.pc' package/libs/libselinux/Makefile \
+            || { echo "::error::libselinux .pc 补丁未生效"; exit 1; }
+          grep -q 'CONFIGURE_ARGS += --without-selinux' package/utils/mtd-utils/Makefile \
+            || { echo "::error::mtd-utils --without-selinux 补丁未生效"; exit 1; }
+
+      - name: 交换机单独修改（禁用 MT7531，让 AN8855 独占 reset GPIO）
+        run: |
+          set -euo pipefail
+          cd openwrt
+          dts=target/linux/mediatek/dts/mt7981b-cmcc-rax3000me.dts
+          test -f "$dts" || { echo "::error::树内缺 $dts"; exit 1; }
+          # 树内 DTS 本身已是 AN8855 版（ethernet-switch/an8855-switch + reset-gpios=<&pio 39>），
+          # 但它 include 的 mt7981b-cmcc-rax3000m.dts 里 MT7531 也声明同一个 reset GPIO。
+          # 只追加一条覆盖，其余保持树内原样。
+          if ! grep -q '^&switch {' "$dts"; then
+            cat >> "$dts" <<'DTS'
+
+          /* V2：MT7531 与 AN8855 抢 reset-gpios = <&pio 39>，禁用前者让 AN8855 独占 */
+          &switch {
+          	status = "disabled";
+          };
+          DTS
+            sed -i 's/^          //' "$dts"
+          fi
+          tail -8 "$dts"
+          grep -q 'status = "disabled"' "$dts" \
+            || { echo "::error::MT7531 节点未禁用"; exit 1; }
+          echo "✔ 交换机修改完成：MT7531 disabled，AN8855 独占 pio39"
+
+      - name: 校验树内 AN8855 定义（只读断言）
+        run: |
+          set -euo pipefail
+          cd openwrt
+          dts=target/linux/mediatek/dts/mt7981b-cmcc-rax3000me.dts
+          base=target/linux/mediatek/dts/mt7981b-cmcc-rax3000m.dts
+          # 本仓库的 me.dts 只有 include + model（186 字节），AN8855 节点在 base 里，
+          # 因此两个文件合并搜索；不同分支拆分方式不同也不会误判。
+          has() { grep -q "$1" "$dts" 2>/dev/null || grep -q "$1" "$base" 2>/dev/null; }
+          for k in 'airoha,an8855-mfd' 'airoha,an8855-switch' 'airoha,an8855-efuse'; do
+            has "$k" || { echo "::error::树内 DTS 缺 $k"; exit 1; }
+          done
+          has 'ethernet = <&gmac0>' || { echo "::error::AN8855 没接 gmac0"; exit 1; }
+          echo "✔ 树内 AN8855 节点完整（mfd / switch / efuse / gmac0）"
+
+      - name: 恢复 ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-closedkw-rax3000me-v2-${{ github.run_id }}
+          restore-keys: |
+            ccache-closedkw-rax3000me-v2-
+
+      - name: 生成基础 .config（RAX3000M + vantage + iStore + 强制中文）
+        run: |
+          set -euo pipefail
+          cd openwrt
+          cat > .config <<'CFG'
+          CONFIG_TARGET_mediatek=y
+          CONFIG_TARGET_mediatek_filogic=y
+          CONFIG_TARGET_MULTI_PROFILE=y
+          CONFIG_TARGET_PER_DEVICE_ROOTFS=y
+          CONFIG_DEVEL=y
+          CONFIG_CCACHE=y
+          # 官方 immortalwrt 已自带 luci；这里显式打开，防止后续 defconfig 把 luci 收掉
+          # 导致 uhttpd 未选中（历史上踩过这个坑）。
+          CONFIG_PACKAGE_luci=y
+          CONFIG_PACKAGE_luci-app-store=y
+          CONFIG_PACKAGE_luci-lib-taskd=y
+          CONFIG_PACKAGE_luci-lib-xterm=y
+          CONFIG_PACKAGE_taskd=y
+          CONFIG_PACKAGE_libuci-lua=y
+          CONFIG_PACKAGE_curl=y
+          CONFIG_PACKAGE_tar=y
+          CONFIG_PACKAGE_mount-utils=y
+          CONFIG_PACKAGE_xz=y
+          CONFIG_PACKAGE_xz-utils=y
+          CONFIG_PACKAGE_liblzma=y
+          CONFIG_PACKAGE_luci-compat=y
+          CONFIG_PACKAGE_luci-lua-runtime=y
+          CONFIG_LUCI_LANG_zh_Hans=y
+          # luci-app-store 依赖 !(TAR_XZ) || xz-utils，tar 会强制打开 TAR_XZ，这里补 xz-utils
+          # CONFIG_PACKAGE_TAR_XZ is not set
+          CFG
+          sed -i 's/^          //' .config
+
+      - name: 主题 / iStore / 中文（沿用本仓库其他机型的 customize.sh）
+        run: |
+          # 部分仓库的 customize.sh 是 CRLF 行尾，直接执行会报 command not found
+          sed -i 's/\r$//' scripts/customize.sh
+          bash scripts/customize.sh openwrt
+
+      - name: 收敛到 cmcc_rax3000me + 校验
+        run: |
+          set -euo pipefail
+          cd openwrt
+          python3 - <<'PY'
+          import io
+          import os
+          PY
+          echo 'CONFIG_IMAGEOPT=y' >> .config
+          echo 'CONFIG_VERSIONOPT=y' >> .config
+          # [2026-12-08 修复] 本树无 mt76 源码，注入闭源 mt_wifi 栈（MT7981 RAX3000M-e）
+          cat "$GITHUB_WORKSPACE/.github/configs/wifi-closed-mt7981.config" >> .config
+          make defconfig
+
+          python3 - "$DEVICE" <<'PY'
+          import sys
+          keep = 'CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_' + sys.argv[1]
+          off, out = [], []
+          for line in open('.config', encoding='utf-8', errors='surrogateescape'):
+              name = line.split('=')[0].replace('# ', '').split(' ')[0]
+              if name.startswith('CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_') and name != keep:
+                  off.append(name)
+                  continue
+              out.append(line)
+          for n in dict.fromkeys(off):
+              out.append('# %s is not set\n' % n)
+          out.append('%s=y\n' % keep)
+          open('.config', 'w', encoding='utf-8', errors='surrogateescape').writelines(out)
+          print('已关闭非目标机型：%d 个' % len(off))
+          PY
+          echo "CONFIG_TARGET_MULTI_PROFILE=y" >> .config
+
+          if [ -f package/base-files/image-config.in ]; then
+            sed -i "s/^\(\s*\)default \"OpenWrt\"$/\1default \"$DIST\"/" package/base-files/image-config.in
+          fi
+          if grep -q '^CONFIG_KERNEL_DEBUG_INFO_BTF=y$' .config; then
+            sed -i 's/^CONFIG_KERNEL_DEBUG_INFO_BTF=y/# CONFIG_KERNEL_DEBUG_INFO_BTF is not set/' .config
+          fi
+          make defconfig
+          sed -i '/^CONFIG_VERSION_DIST=/d' .config
+          echo "CONFIG_VERSION_DIST=\"$DIST\"" >> .config
+
+          echo "===== 校验 ====="
+          grep -q "^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_${DEVICE}=y$" .config \
+            || { echo "::error::机型 ${DEVICE} 未生效"; exit 1; }
+          n_dev=$(grep -cE '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y$' .config || true)
+          [ "${n_dev:-0}" -eq 1 ] || { echo "::error::启用机型应为 1，实际 ${n_dev}"; exit 1; }
+          grep -q "^CONFIG_VERSION_DIST=\"$DIST\"$" .config || { echo "::error::发行名未生效"; exit 1; }
+
+          if ! grep -q '^CONFIG_PACKAGE_luci-app-store=y$' .config; then
+            echo "::warning::iStore 首次未生效，重试一次"
+            ./scripts/feeds install -f -p istore luci-app-store || true
+            ./scripts/feeds install -f -p istore luci-lib-taskd || true
+            printf 'CONFIG_PACKAGE_xz=y\nCONFIG_PACKAGE_xz-utils=y\nCONFIG_PACKAGE_liblzma=y\nCONFIG_PACKAGE_luci-lua-runtime=y\nCONFIG_PACKAGE_luci-app-store=y\n' >> .config
+            make defconfig
+          fi
+          grep -q '^CONFIG_PACKAGE_luci-app-store=y$' .config || { echo "::error::iStore 市场未生效"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_luci-theme-${THEME}=y$" .config || { echo "::error::主题 ${THEME} 未生效"; exit 1; }
+          grep -q '^CONFIG_PACKAGE_luci-i18n-base-zh-cn=y$' .config || { echo "::error::中文基础包未生效"; exit 1; }
+          grep -q '^CONFIG_LUCI_LANG_zh_Hans=y$' .config || { echo "::error::中文开关未开启"; exit 1; }
+          if ! grep -q '^CONFIG_PACKAGE_uhttpd=y$' .config; then
+            echo "::warning::uhttpd 未选中，补写 luci/uhttpd 后重建配置"
+            grep -nE '^#? ?CONFIG_PACKAGE_(luci|luci-light|uhttpd)=' .config | head -10 || true || true
+            printf 'CONFIG_PACKAGE_luci=y\nCONFIG_PACKAGE_uhttpd=y\n' >> .config
+            make defconfig
+          fi
+          grep -q '^CONFIG_PACKAGE_uhttpd=y$' .config || { echo "::error::uhttpd 未选中"; exit 1; }
+          grep -q '^CONFIG_PACKAGE_dropbear=y$' .config || { echo "::error::dropbear 未选中"; exit 1; }
+          echo "===== 闭源 mt_wifi 配置复核（defconfig 后，MT7981）====="
+          for p in kmod-mt_wifi mtwifi-cfg wifi-scripts wireless-regdb luci-app-mtwifi-cfg \
+                   kmod-conninfra kmod-warp; do
+            grep -qE "^CONFIG_PACKAGE_${p}=y$" .config \
+              || { echo "::error::${p} 未生效（闭源 mt_wifi 无线将不可用）"; exit 1; }
+            echo "  [ok] $p"
+          done
+          grep -qE '^CONFIG_MTK_MT_WIFI=m$' .config \
+            || { echo "::error::CONFIG_MTK_MT_WIFI 未生效"; exit 1; }
+          echo "✔ MTK 闭源 mt_wifi 配置栈已全部生效"
+
+          # 首启双频无线：按 band 判断（不写死 path/phy），SSID 用本机型名
+          mkdir -p files/etc/uci-defaults
+          cat > files/etc/uci-defaults/97-rax3000me-wifi <<'EOS'
+          #!/bin/sh
+          SSID_BASE='RAX3000ME'
+          i=0
+          while [ "$i" -lt 10 ]; do
+          	[ -n "$(ls -A /sys/class/ieee80211 2>/dev/null)" ] && break
+          	i=$((i + 1)); sleep 1
+          done
+          [ -f /etc/config/wireless ] || wifi config >/dev/null 2>&1 || true
+          [ -f /etc/config/wireless ] || exit 0
+          uci -q show wireless | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p' | while read -r r; do
+          	[ -n "$r" ] || continue
+          	band=$(uci -q get "wireless.$r.band")
+          	if [ -z "$band" ]; then
+          		case "$(uci -q get "wireless.$r.hwmode")" in
+          			11a|11ac|11ax|11be) band=5g ;;
+          			*) band=2g ;;
+          		esac
+          	fi
+          	suffix=2.4G
+          	[ "$band" = "5g" ] && suffix=5G
+          	[ "$band" = "6g" ] && suffix=6G
+          	uci -q set "wireless.$r.disabled=0"
+          	uci -q set "wireless.$r.country=CN"
+          	uci -q set "wireless.$r.ieee80211d=1"
+          	case "$band" in
+          		2g) uci -q set "wireless.$r.htmode=HE40" ;;
+          		*)  uci -q set "wireless.$r.channel=auto"; uci -q set "wireless.$r.htmode=HE160" ;;
+          	esac
+          	uci -q commit wireless
+          	idx=0
+          	while uci -q get "wireless.@wifi-iface[$idx]" >/dev/null 2>&1; do
+          		if [ "$(uci -q get "wireless.@wifi-iface[$idx].device")" = "$r" ]; then
+          			uci -q set "wireless.@wifi-iface[$idx].ssid=${SSID_BASE}-${suffix}"
+          			uci -q set "wireless.@wifi-iface[$idx].network=lan"
+          			uci -q set "wireless.@wifi-iface[$idx].disabled=0"
+          		fi
+          		idx=$((idx + 1))
+          	done
+          	uci -q commit wireless
+          done
+          exit 0
+          EOS
+          sed -i 's/^          //' files/etc/uci-defaults/97-rax3000me-wifi
+          chmod 755 files/etc/uci-defaults/97-rax3000me-wifi
+          test -x files/etc/uci-defaults/97-rax3000me-wifi || { echo "::error::无线脚本缺失"; exit 1; }
+          echo "机型 $DEVICE（RAX3000Me，树内 DTS）/ 主题 $THEME / iStore + 中文 / 双频无线首启启用"
+
+      - name: 关闭 Rust 相关包（避免 rustc 从源码编译失败）
+        run: |
+          set -euo pipefail
+          cd openwrt
+          # feeds/packages 的 rust 1.94 是 PKG_HOST_ONLY，会在 runner 上从源码编译
+          # rustc/cargo/llvm，耗时 1h+ 且容易失败；这些包不是本固件必需，直接关掉。
+          for s in \
+            rust rustdesk-server luci-app-rustdesk-server luci-i18n-rustdesk-server-zh-cn \
+            shadowsocks-rust-sslocal shadowsocks-rust-ssmanager shadowsocks-rust-ssserver \
+            shadowsocks-rust-ssservice shadowsocks-rust-ssurl librespeed-cli-rust; do
+            echo "# CONFIG_PACKAGE_${s} is not set" >> .config
+          done
+          echo "# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Client is not set" >> .config
+          echo "# CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Server is not set" >> .config
+          echo "# CONFIG_RUST_SCCACHE is not set" >> .config
+          # minieap 0.93 在 24.10/6.6 交叉环境下 install 阶段找不到
+          # ipkg-install/usr/local/sbin/minieap（上游 install 规则与实际产物路径不一致），
+          # 会拖挂整机构建；该包是校园网认证客户端，不是本固件必需，直接关掉。
+          for s in minieap luci-proto-minieap luci-app-minieap luci-i18n-minieap-zh-cn; do
+            echo "# CONFIG_PACKAGE_${s} is not set" >> .config
+          done
+          # squid 7.1 链接 libpam.so.0，但固件未选 libpam，打包阶段会报
+          # "Package squid is missing dependencies for the following libraries: libpam.so.0"
+          # 并拖挂 make world；该代理服务不是路由器固件必需，直接关掉 squid 与 LuCI 入口。
+          for s in squid luci-app-squid luci-i18n-squid-zh-cn; do
+            echo "# CONFIG_PACKAGE_${s} is not set" >> .config
+          done
+          # btop 1.4.5 的 install 规则指向 ipkg-install/usr/local/bin/btop，
+          # 但实际编译产物不在该路径，install 阶段报 No such file or directory
+          # 并拖挂 make world。btop 只是可选系统监控工具，直接关掉。
+          echo "# CONFIG_PACKAGE_btop is not set" >> .config
+          # libopen62541 1.3.6 的 OpenWrt Makefile 传 -DUA_ENABLE_ENCRYPTION_TPM2=ON，
+          # 但 24.10/6.6 环境找不到 TPM2 库 → CMake TPM2_LIB-NOTFOUND，
+          # 拖挂 make world；OPC UA 库不是路由器固件必需，直接关掉。
+          echo "# CONFIG_PACKAGE_libopen62541 is not set" >> .config
+          # privoxy 3.0.34 在 24.10/6.6 交叉环境编译报 client_tags_mutex undeclared
+          # （cgisimple.c:376，上游源码缺陷），拖挂 make world；代理工具非固件必需，
+          # 连同 LuCI 入口/中文包一起关掉。
+          for s in privoxy luci-app-privoxy luci-i18n-privoxy-zh-cn; do
+            echo "# CONFIG_PACKAGE_${s} is not set" >> .config
+          done
+          # semodule-utils 3.6 的 make install 不落 ipkg-install/usr/bin/semodule_expand，
+          # install 阶段报 No such file or directory 并拖挂 make world；serialconsole
+          # 的 install 规则指向 ipkg-install/usr/local/bin/sc，同样与实际产物路径不一致。
+          # 二者分别是 SELinux 策略工具与串口终端，均非路由器固件必需，直接关掉。
+          # tinyionice 1.0.1 / tgt 的 install 规则同样指向不存在的 ipkg-install/usr/bin/*，
+          # install 阶段 No such file or directory 拖挂 make world（2026-11-28 SL-3000 日志证实），
+          # 二者分别是 IO 调度工具与 iSCSI target，非路由器固件必需，一并关掉。
+          # re 2.0.1(libre) 的 install 规则复制 ipkg-install/usr/lib/libre.so.1*，实际产物未落该路径，
+          # 2026-11-28 SL-3000 / RAX V2 日志均证实 cp: cannot stat 拖挂 make world；
+          # telephony feed 中 librem、baresip 都依赖 +libre；目标默认配置会选中 librem，
+          # 只关 libre/baresip 会被 defconfig 重新拉起，故三者必须一起关闭。
+          # oscam 3.x 在 24.10/6.6 交叉环境编译失败（2026-11-28 SL-3000 日志：
+          # ERROR: package/feeds/packages/oscam failed to build），失败后 make world 继续
+          # 空转到 350min 超时被取消；oscam 是 CAS 读卡/机顶盒软件，非路由器固件必需，
+          # 连同 LuCI 入口一起关掉，避免拖垮整机构建。
+          for s in semodule-utils semodule-expand semodule-link semodule-package semodule-unpackage serialconsole tinyionice tgt libre librem baresip oscam luci-app-oscam luci-i18n-oscam-zh-cn; do
+            echo "# CONFIG_PACKAGE_${s} is not set" >> .config
+          done
+          make defconfig
+          if grep -q '^CONFIG_PACKAGE_rust=y$' .config; then
+            echo "::error::rust 仍被选中，host 编译会失败"; exit 1
+          fi
+          if grep -q '^CONFIG_PACKAGE_minieap=y$' .config; then
+            echo "::error::minieap 仍被选中，install 阶段会失败"; exit 1
+          fi
+          if grep -q '^CONFIG_PACKAGE_squid=y$' .config; then
+            echo "::error::squid 仍被选中，会因 libpam.so.0 缺失打包失败"; exit 1
+          fi
+          if grep -q '^CONFIG_PACKAGE_btop=y$' .config; then
+            echo "::error::btop 仍被选中，install 阶段会失败"; exit 1
+          fi
+          if grep -q '^CONFIG_PACKAGE_libopen62541=y$' .config; then
+            echo "::error::libopen62541 仍被选中，CMake TPM2_LIB 缺失会失败"; exit 1
+          fi
+          if grep -q '^CONFIG_PACKAGE_privoxy=y$' .config; then
+            echo "::error::privoxy 仍被选中，client_tags_mutex 未声明会编译失败"; exit 1
+          fi
+          for s in semodule-utils semodule-expand semodule-link semodule-package semodule-unpackage serialconsole tinyionice tgt libre librem baresip oscam luci-app-oscam luci-i18n-oscam-zh-cn; do
+            if grep -q "^CONFIG_PACKAGE_${s}=y$" .config; then
+              echo "::error::${s} 仍被选中，install 阶段会因产物路径缺失失败"; exit 1
+            fi
+          done
+          echo "✔ rust / rustdesk / shadowsocks-rust / squid / btop / libopen62541 / privoxy / semodule-utils / serialconsole / tinyionice / tgt / libre / librem / baresip / oscam 已关闭"
+
+      - name: 下载源码包
+        run: |
+          cd openwrt
+          make -j8 download < /dev/null || true
+          make -j1 download < /dev/null 2>&1 | tail -20 || true
+
+      - name: 修复并预编译 libcryptopp（确保 .so 落地）
+        run: |
+          set -euo pipefail
+          cd openwrt
+          # 本仓库的 feeds 不挂在 package/feeds 下，直接在 feeds/ 里，先把目录探出来
+          PDIR=$(python3 - <<'PY'
+          import os
+          for c in ['package/feeds/packages/libs/libcryptopp',
+                    'feeds/packages/libs/libcryptopp']:
+              if os.path.isdir(c):
+                  print(c)
+                  break
+          PY
+          )
+          [ -n "$PDIR" ] || { echo "::error::找不到 libcryptopp 包目录"; ls -d feeds/*/*/*/libcryptopp package/feeds/*/*/libcryptopp 2>/dev/null | head -5; exit 1; }
+          echo ">>> libcryptopp 目录：$PDIR"
+          python3 - "$PDIR" <<'PY'
+          import io, os, sys
+          p = os.path.join(sys.argv[1], 'Makefile')
+          s = io.open(p, encoding='utf-8').read()
+          marker = '# --- ci: libcryptopp install 修复 ---'
+          if marker in s:
+              print('>>> libcryptopp: 修复已存在')
+          else:
+              block = (
+                  '\n' + marker + '\n'
+                  'define Build/Install\n'
+                  '\t$(INSTALL_DIR) $(PKG_INSTALL_DIR)/usr/local/lib $(PKG_INSTALL_DIR)/usr/local/lib/pkgconfig $(PKG_INSTALL_DIR)/usr/local/include/cryptopp\n'
+                  '\t$(INSTALL_DIR) $(PKG_INSTALL_DIR)/usr/lib $(PKG_INSTALL_DIR)/usr/include/cryptopp\n'
+                  '\t$(CP) $(PKG_BUILD_DIR)/libcryptopp.so* $(PKG_INSTALL_DIR)/usr/local/lib/\n'
+                  '\tls $(PKG_INSTALL_DIR)/usr/local/lib/libcryptopp.so* >/dev/null || { echo "ERROR: libcryptopp.so 未生成"; ls -lh $(PKG_BUILD_DIR) | head -40; exit 1; }\n'
+                  '\t-$(CP) $(PKG_BUILD_DIR)/libcryptopp.pc $(PKG_INSTALL_DIR)/usr/local/lib/pkgconfig/\n'
+                  '\t-$(CP) $(PKG_BUILD_DIR)/src/libcryptopp.pc $(PKG_INSTALL_DIR)/usr/local/lib/pkgconfig/\n'
+                  '\t-$(CP) $(PKG_BUILD_DIR)/libcryptopp.so* $(PKG_INSTALL_DIR)/usr/lib/\n'
+                  '\t-$(CP) $(PKG_BUILD_DIR)/libcryptopp.a $(PKG_INSTALL_DIR)/usr/local/lib/\n'
+                  '\t-$(CP) $(PKG_BUILD_DIR)/*.h $(PKG_INSTALL_DIR)/usr/local/include/cryptopp/\n'
+                  '\t-$(CP) $(PKG_BUILD_DIR)/*.h $(PKG_INSTALL_DIR)/usr/include/cryptopp/\n'
+                  'endef\n'
+                  '\n'
+                  'define Package/libcryptopp/install\n'
+                  '\t$(INSTALL_DIR) $(1)/usr/lib\n'
+                  '\t$(CP) $(PKG_INSTALL_DIR)/usr/local/lib/libcryptopp.so* $(1)/usr/lib/\n'
+                  'endef\n')
+              anchor = '$(eval $(call BuildPackage,libcryptopp))'
+              if anchor in s:
+                  s = s.replace(anchor, block + '\n' + anchor, 1)
+              else:
+                  s += block
+              io.open(p, 'w', encoding='utf-8').write(s)
+              print('>>> libcryptopp: 已重定义 Build/Install + Package/install')
+          PY
+          grep -q 'ci: libcryptopp install 修复' "$PDIR/Makefile" \
+            || { echo "::error::libcryptopp 补丁未写入 $PDIR/Makefile"; exit 1; }
+          # 上一轮的 .compiled / ipkg-install 是在旧 Makefile 下产生的，必须清掉重编
+          rm -rf build_dir/target-*/libcryptopp-*
+          rm -f staging_dir/target-*/stamp/.libcryptopp_installed
+          # 本仓库的包不在 package/feeds 下，make 没有 feeds/../compile 这样的目标，
+          # 打完补丁 + 清掉旧产物即可，交给后面的 make world 重新编译该包。
+          echo ">>> libcryptopp: 补丁就绪，旧产物已清理"
+
+      - name: 编译固件
+        run: |
+          cd openwrt
+          export CCACHE_DIR CCACHE_MAXSIZE CCACHE_COMPRESS CCACHE_NOHASHDIR
+          mkdir -p "$CCACHE_DIR"
+          set -o pipefail
+          if make -j"$(nproc)" 2>&1 | tee build.log; then
+            echo ">>> ✅ 编译成功"
+          else
+            echo "::warning::并行编译失败，单线程复现"
+            fail_line="$(grep -m1 'ERROR: .* failed to build' build.log || true)"
+            fail="$(printf '%s' "$fail_line" | sed -n 's/.*ERROR: \([^ ]*\).*/\1/p')"
+            if [ -n "$fail" ]; then
+              case "$fail_line" in
+                *'[host]'*) target="$fail/host-compile" ;;
+                *) target="$fail/compile" ;;
+              esac
+              echo ">>> 单线程复现目标：$target"
+              make -j1 V=s "$target" 2>&1 | tail -200 || true
+            else
+              make -j1 V=s 2>&1 | tail -200 || true
+            fi
+            exit 1
+          fi
+
+      - name: 产物硬校验（本机产物 + AN8855 独占 reset）
+        run: |
+          set -uo pipefail
+          B=openwrt/bin/targets/mediatek/filogic
+          test -d "$B" || { echo "::error::没有 $B 目录"; exit 1; }
+          ls -lh "$B" | head -40
+          miss=0
+          ls "$B"/*cmcc_rax3000me-squashfs-sysupgrade.itb >/dev/null 2>&1 \
+            || { echo "  [FAIL] 缺 sysupgrade.itb"; miss=$((miss+1)); }
+          ls "$B"/*cmcc_rax3000me-nand-ddr3-bl31-uboot.fip >/dev/null 2>&1 \
+            || { echo "  [FAIL] 缺 nand-ddr3 FIP"; miss=$((miss+1)); }
+          ls "$B"/*cmcc_rax3000me-nand-ddr3-preloader.bin >/dev/null 2>&1 \
+            || { echo "  [FAIL] 缺 nand-ddr3 preloader"; miss=$((miss+1)); }
+
+          dts=openwrt/target/linux/mediatek/dts/mt7981b-cmcc-rax3000me.dts
+          echo "===== DTS 交换机节点 ====="
+          grep -nE 'an8855-switch|reset-gpios = <&pio 39|^&switch|status = "disabled"' "$dts" | head -10 || true
+          grep -q 'status = "disabled"' "$dts" \
+            || { echo "  [FAIL] MT7531 节点没被禁用（AN8855 会 -EBUSY）"; miss=$((miss+1)); }
+
+          KC=""
+          for _c in openwrt/build_dir/target-*/linux-mediatek_filogic/linux-*/.config; do [ -f "$_c" ] && { KC="$_c"; break; }; done
+          if [ -n "$KC" ]; then
+            if grep -q '^CONFIG_NET_DSA_AN8855=y$' "$KC"; then
+              echo "  [ok] CONFIG_NET_DSA_AN8855=y"
+            else
+              echo "  [FAIL] 内核没编进 AN8855 DSA 驱动"; miss=$((miss+1));
+            fi
+          else
+            echo "  [warn] 找不到内核 .config，跳过 AN8855 驱动校验"
+          fi
+          [ "$miss" -eq 0 ] || { echo "::error::产物校验失败 $miss 项"; exit 1; }
+          echo "✔ 产物 + 交换机校验通过"
+
+      - name: 收集产物（sysupgrade.itb + FIP + preloader）
+        run: |
+          set -euo pipefail
+          B=openwrt/bin/targets/mediatek/filogic
+          mkdir -p out
+          shopt -s nullglob
+          # 本机只有一种布局：NAND + DDR3。nand-ddr4 / ubi-* / emmc-* 是同系列
+          # 其它机型的引导件，跟 RAX3000M-e 无关，不能混进 Release（上一版 13 个产物）。
+          shopt -s nullglob
+          for f in "$B"/*"$DEVICE"*; do
+            case "$f" in
+              *squashfs-sysupgrade.itb|*nand-ddr3-bl31-uboot.fip|*nand-ddr3-preloader.bin|*.manifest)
+                cp -f "$f" out/ ;;
+            esac
+          done
+          # 统一前缀（openwrt- / mediatek- → 仓库前缀）
+          for f in out/*; do
+            [ -e "$f" ] || continue
+            b=$(basename "$f")
+            case "$b" in
+              "$PREFIX"-*) : ;;
+              openwrt-*) mv -f "$f" "out/${PREFIX}-${b#openwrt-}" ;;
+              mediatek-*) mv -f "$f" "out/${PREFIX}-${b}" ;;
+            esac
+          done
+          # 本机产物名已是 cmcc_rax3000me；这里保留一次兜底改名，
+          # 防止某些分支仍用 cmcc_rax3000m 前缀（文件名带 M 会让人以为刷错机器）
+          for f in out/*; do
+            [ -e "$f" ] || continue
+            b=$(basename "$f")
+            case "$b" in
+              *cmcc_rax3000me-v2*) : ;;  # 已是 V2 命名，跳过
+              *cmcc_rax3000me*) mv -f "$f" "out/${b//cmcc_rax3000me/cmcc_rax3000me-v2}" ;;
+              *cmcc_rax3000m*) mv -f "$f" "out/${b//cmcc_rax3000m/cmcc_rax3000me-v2}" ;;
+            esac
+          done
+
+          sysup=( out/*cmcc_rax3000me-v2-squashfs-sysupgrade.itb )
+          [ "${#sysup[@]}" -eq 1 ] || {
+            echo "::error::期望正好 1 个 sysupgrade.itb，实际 ${#sysup[@]} 个"; ls -lh out; exit 1; }
+          fips=( out/*nand-ddr3-*bl31-uboot.fip )
+          [ "${#fips[@]}" -eq 1 ] || {
+            echo "::error::缺 nand-ddr3 FIP（本机是 NAND + 512MB DDR3）或多出别的布局"; ls out; exit 1; }
+          pre=( out/*nand-ddr3-*preloader.bin )
+          [ "${#pre[@]}" -eq 1 ] || {
+            echo "::error::缺 nand-ddr3 preloader"; ls out; exit 1; }
+          extra=$(ls out | grep -cE 'ddr4|ubi-|emmc-|factory|gpt' || true)
+          [ "$extra" -eq 0 ] || {
+            echo "::error::混入了非本机布局的产物（ddr4/ubi/emmc/factory/gpt）"; ls out; exit 1; }
+
+          # nullglob 下 `MAN=$(ls out/*.manifest)` 会退化成 `ls` 列当前目录，
+          # 曾把 BSDmakefile 当成清单 → 6 项全灭。用数组 + rootfs 包数据库兜底。
+          manif=( out/*.manifest )
+          MAN=""
+          if [ ${#manif[@]} -gt 0 ]; then MAN="${manif[0]}"; fi
+          PKGS=$(mktemp)
+          if [ -n "$MAN" ]; then
+            awk '{print $1}' "$MAN" | grep -v '^$' > "$PKGS" || true
+            echo "[info] 用 manifest 校验：$MAN"
+          else
+            PKGDB=$(find build_dir -maxdepth 5 -type f \( -path '*/apk/db/installed' -o -path '*/opkg/status' \) 2>/dev/null | head -1 || true)
+            if [ -n "$PKGDB" ]; then
+              case "$PKGDB" in
+              */apk/db/installed) sed -n 's/^P:\(.*\)$/\1/p' "$PKGDB" > "$PKGS" ;;
+                *) sed -n 's/^Package: \(.*\)$/\1/p' "$PKGDB" > "$PKGS" ;;
+              esac
+              echo "[info] 无 .manifest，改用 rootfs 包数据库校验：$PKGDB"
+            fi
+          fi
+          if [ ! -s "$PKGS" ]; then
+            echo "::warning::拿不到包清单（无 .manifest 且未找到 rootfs 包数据库），跳过端到端包校验"
+            ls -lh out || true
+          else
+            echo "===== 包清单校验（$(wc -l < "$PKGS") 个包）====="
+            miss=0
+            for k in kmod-mt_wifi mtwifi-cfg wifi-scripts wireless-regdb luci-app-mtwifi-cfg \
+                     luci-app-store "luci-theme-${THEME}" luci-i18n-base-zh-cn; do
+              if grep -qx "$k" "$PKGS"; then echo "  [ok] $k"; else echo "  [FAIL] 缺 $k"; miss=$((miss+1)); fi
+            done
+            # 闭源 mt_wifi 自带 AP 功能，不依赖 wpad-*
+            [ "$miss" -eq 0 ] || { echo "::error::镜像清单校验失败 $miss 项"; exit 1; }
+          fi
+
+          ( cd out && sha256sum ./* > sha256sums.txt )
+          ls -lh out
+          {
+            echo "## 🏗️ RAX3000M-e V2（官方 25.12 + AN8855）编译完成"
+            echo ""
+            echo "- 源码：本仓库 openwrt-24.10-6.6（cmcc_rax3000me 原生支持）"
+            echo "- 交换机：树内 DTS + 禁用 MT7531 节点（AN8855 独占 reset GPIO）"
+            echo ""
+            echo "| 文件 | 大小 |"
+            echo "|---|---|"
+            ls -lh out | tail -n +2 | awk '{printf "| %s | %s |\n", $9, $5}'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: images-rax3000me-v2
+          path: out/
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: 上传编译日志（失败时）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-rax3000me-v2
+          path: |
+            openwrt/build.log
+            openwrt/.config
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: warn
+
+  release:
+    name: 📦 发布 immortalwrt-6.6-日期-rax3000me-v2
+    needs: build
+    if: ${{ always() && needs.build.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.make_release) }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 下载产物
+        uses: actions/download-artifact@v4
+        with:
+          name: images-rax3000me-v2
+          path: rel
+
+      - name: 生成校验文件
+        run: |
+          cd rel
+          ls -lh
+          sha256sum ./* > sha256sums.txt
+
+      - name: 创建 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          DATE=$(TZ=Asia/Shanghai date +%Y%m%d)
+          TAG="${PREFIX}-${VERSION}-${DATE}-rax3000me-v2"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            TAG="${TAG}-r${GITHUB_RUN_NUMBER}"
+          fi
+          cat > notes.md <<'EOF'
+          ImmortalWrt 25.12（本仓库 openwrt-24.10-6.6）· CMCC RAX3000M-e V2
+            > **V2 · 仅改交换机**：与官方原生版同源，唯一差异是在 DTS 末尾追加
+            > `&switch { status = "disabled"; }`，让 AN8855 独占 `reset-gpios = <&pio 39>`。
+            > 产物文件名带 `-v2`，不会和官方原生版混淆。官方原生版文件名不带 `-v2`。
+
+          - 机型：MT7981B，AN8855 外挂交换机（3x GbE LAN + 2.5G 上行到 gmac0）；WAN 走 gmac1
+          - 与默认版（rax3000me）同源，唯一差异是交换机：
+            树内 DTS include 的 mt7981b-cmcc-rax3000m.dts 里 MT7531 与 AN8855 都写了
+            `reset-gpios = <&pio 39>`，MT7531 先 probe 占住 GPIO，AN8855 拿到 -EBUSY
+            （TTL：`an8855 mdio-bus:01: Couldn't get our reset line / probe failed -16`）。
+            本版只在树内 DTS 末尾追加 `&switch { status = "disabled"; }`，其余保持树内原样。
+          - 无线：mt7915e，首启双频 AP `RAX3000ME-2.4G / RAX3000ME-5G`（CN、5G HE160、2.4G HE40）
+          - 界面：vantage + iStore 市场 + 全量简体中文 + 强制 zh_cn
+          - 产物（只发本机 3 件）：`*-cmcc_rax3000me-squashfs-sysupgrade.itb` +
+            `*-cmcc_rax3000me-nand-ddr3-bl31-uboot.fip` + `*-cmcc_rax3000me-nand-ddr3-preloader.bin`
+            （本机 NAND + DDR3 一种布局；ddr4 / emmc 是同系列其它机型的引导件）
+          EOF
+          for i in 1 2 3 4 5; do
+            echo ">>> 第 $i 次上传"
+            if ! gh release view "$TAG" >/dev/null 2>&1; then
+              gh release create "$TAG" --title "ImmortalWrt 6.6 · RAX3000M-e V2（禁用 MT7531 / AN8855 独占 reset）· ${DATE}" --notes-file notes.md || true
+            fi
+            if gh release upload "$TAG" rel/* --clobber; then
+              echo ">>> 上传成功（第 $i 次）"; exit 0
+            fi
+            sleep $((i * 30))
+          done
+          echo "::error::Release 上传失败，产物已保留在 Actions artifacts"
+          exit 1
