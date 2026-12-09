@@ -1,0 +1,359 @@
+name: '[闭源WiFi] HY3000/锐捷/512M 补测'
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: '只构建某机型（all = 全部）'
+        type: choice
+        default: all
+        options:
+          - all
+          - philips_hy3000
+          - ruijie_ew-6000gx-pro
+          - ruijie_rg-x60-new
+          - ruijie_rg-x30e-pro-ubi
+          - ruijie_rg-x30e-stock
+          - netcore_n60-pro
+          - ruijie_rg-x60-pro-107m
+          - xiaomi_redmi-router-ax6000
+          - cudy_tr3000-512mb-v1
+      make_release:
+        description: '编译完成后发布 Release'
+        type: boolean
+        default: true
+  push:
+    branches: [25.12]
+    paths:
+      - '.github/workflows/immortalwrt-extra-closed.yml'
+      - '.github/configs/wifi-closed-*.config'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: im-extra-closed-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Shanghai
+  THEME: argon
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 1500M
+  CCACHE_COMPRESS: 'true'
+  CCACHE_NOHASHDIR: 'true'
+
+jobs:
+  prepare:
+    name: 🧭 生成补测矩阵
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+      total: ${{ steps.gen.outputs.total }}
+    steps:
+      - name: 生成机型矩阵
+        id: gen
+        env:
+          SEL: ${{ github.event.inputs.device || 'all' }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          devices = [
+              ('philips_hy3000', 'mt7981', 'mt7981b-philips-hy3000', ''),
+              ('ruijie_ew-6000gx-pro', 'mt7986', 'mt7986a-ruijie-ew-6000gx-pro', ''),
+              ('ruijie_rg-x60-new', 'mt7986', 'mt7986a-ruijie-rg-x60-new', ''),
+              ('ruijie_rg-x30e-pro-ubi', 'mt7981', 'mt7981b-ruijie-rg-x30e-pro-ubi', 'x30epro'),
+              ('ruijie_rg-x30e-stock', 'mt7981', 'mt7981b-ruijie-rg-x30e-stock', 'rgx30e'),
+              ('netcore_n60-pro', 'mt7986', 'mt7986a-netcore-n60-pro', ''),
+              ('ruijie_rg-x60-pro-107m', 'mt7986', 'mt7986a-ruijie-rg-x60-pro-107m', ''),
+              ('xiaomi_redmi-router-ax6000', 'mt7986', 'mt7986a-xiaomi-redmi-router-ax6000', ''),
+              ('cudy_tr3000-512mb-v1', 'mt7981', 'mt7981b-cudy-tr3000-v1-512mb', ''),
+          ]
+          sel = (os.environ.get('SEL') or 'all').strip()
+          if sel and sel != 'all':
+              devices = [d for d in devices if d[0] == sel]
+          matrix = {'include': [
+              {'device': d[0], 'chip': d[1], 'dts': d[2], 'pack': d[3]}
+              for d in devices
+          ]}
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as f:
+              f.write('matrix=' + json.dumps(matrix) + '\n')
+              f.write('total=' + str(len(devices)) + '\n')
+          print('::notice::补测机型 %d 个' % len(devices))
+          PY
+
+  build:
+    name: 🏗️ ${{ matrix.device }} (${{ matrix.chip }})
+    needs: prepare
+    if: needs.prepare.outputs.total != '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    env:
+      DEV: ${{ matrix.device }}
+      CHIP: ${{ matrix.chip }}
+      DTS: ${{ matrix.dts }}
+      PACK: ${{ matrix.pack }}
+    steps:
+      - name: 检出 s9 6.6 闭源源码树
+        uses: actions/checkout@v4
+        with:
+          repository: s9xxx/immortalwrt-mt798x-6.6
+          ref: openwrt-24.10-6.6
+          fetch-depth: 1
+
+      - name: 释放磁盘空间并加大 swap
+        run: |
+          df -h / | tail -1
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache /usr/local/share/boost \
+                      /usr/local/lib/node_modules /usr/lib/jvm \
+                      /usr/share/swift /usr/share/miniconda /usr/share/rust \
+                      /usr/share/kotlinc /usr/share/gradle-* /opt/az \
+                      /opt/microsoft /usr/local/aws-cli /usr/local/.ghcup \
+                      /etc/mysql /etc/php /usr/local/go /opt/pipx 2>/dev/null || true
+          sudo systemctl stop docker docker.socket containerd 2>/dev/null || true
+          sudo rm -rf /var/lib/docker /var/lib/containerd 2>/dev/null || true
+          sudo rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* 2>/dev/null || true
+          sudo apt-get clean 2>/dev/null || true
+          sudo swapoff -a 2>/dev/null || true
+          sudo rm -f /swapfile 2>/dev/null || true
+          if sudo fallocate -l 4G /swapfile 2>/dev/null; then
+            sudo chmod 600 /swapfile
+            sudo mkswap /swapfile >/dev/null 2>&1 && sudo swapon /swapfile
+          fi
+          df -h / | tail -1
+
+      - name: 安装编译依赖
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo -E apt-get update -qq -o Acquire::Retries=3 || sudo -E apt-get update -qq
+          for i in 1 2 3; do
+            if timeout 1500 sudo -E apt-get install -y --no-install-recommends \
+              build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
+              gettext git libncurses5-dev libssl-dev libelf-dev python3-setuptools \
+              rsync swig unzip zlib1g-dev file wget dwarves llvm python3-pyelftools \
+              libpython3-dev aria2 jq ccache rename device-tree-compiler \
+              libgmp3-dev libmpc-dev pahole libdw-dev zstd \
+              autoconf automake autopoint binutils bzip2 cpio curl genisoimage \
+              gperf haveged help2man intltool libc6-dev-i386 libfuse-dev \
+              libglib2.0-dev libltdl-dev libmpfr-dev libncurses-dev \
+              libncursesw5-dev libreadline-dev libtool libxslt1-dev lrzsz msmtp \
+              ninja-build p7zip p7zip-full patch pkgconf python3-ply python3-docutils \
+              python3-pyelftools qemu-utils scons squashfs-tools subversion texinfo \
+              uglifyjs upx-ucl vim xxd; then
+              echo '>>> 依赖安装完成'
+              break
+            fi
+            echo ">>> 第 $i 次安装失败，30 秒后重试"
+            sleep 30
+          done
+          sudo timedatectl set-timezone "Asia/Shanghai"
+
+      - name: 恢复 ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-extra-closed-${{ matrix.device }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-extra-closed-${{ matrix.device }}-
+            ccache-extra-closed-
+
+      - name: 注入缺失机型设备包（x30e / x30e pro）
+        if: env.PACK != ''
+        run: |
+          set -e
+          echo ">>> 注入设备包: $PACK"
+          python3 scripts/apply-pack.py . "$PACK"
+          grep -q "define Device/${DEV}$" target/linux/mediatek/image/filogic.mk \
+            || { echo "::error::设备包未注入 ${DEV}"; exit 1; }
+
+      - name: 校验设备定义与 DTS
+        run: |
+          set -e
+          grep -q "define Device/${DEV}$" target/linux/mediatek/image/filogic.mk \
+            || { echo "::error::filogic.mk 缺 Device/${DEV}"; exit 1; }
+          test -f "target/linux/mediatek/dts/${DTS}.dts" \
+            || { echo "::error::缺 DTS ${DTS}.dts"; exit 1; }
+          echo "✔ ${DEV}: Device 块 + ${DTS}.dts 就绪"
+
+      - name: 更新 feeds / iStore / 主题（随当前仓库 vendor.sh）
+        run: |
+          set -e
+          bash .github/scripts/vendor.sh feed
+          for i in 1 2 3; do
+            if ./scripts/feeds update -a && ./scripts/feeds install -a; then
+              echo '>>> feeds 完成'
+              break
+            fi
+            echo ">>> 第 $i 次 feeds 失败，20 秒后重试"
+            rm -rf feeds
+            sleep 20
+            [ "$i" = '3' ] && exit 1
+          done
+          bash .github/scripts/vendor.sh store
+          bash .github/scripts/vendor.sh theme
+          bash .github/scripts/vendor.sh collections
+          bash .github/scripts/vendor.sh uci-defaults
+
+      - name: 生成 .config（单机型 + 闭源 mt_wifi）
+        run: |
+          set -e
+          : > .config
+          cat >> .config <<CFG
+          CONFIG_TARGET_mediatek=y
+          CONFIG_TARGET_mediatek_filogic=y
+          CONFIG_TARGET_MULTI_PROFILE=y
+          CONFIG_TARGET_PER_DEVICE_ROOTFS=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_${DEV}=y
+          CONFIG_DEVEL=y
+          CONFIG_CCACHE=y
+          CONFIG_PACKAGE_luci=y
+          CONFIG_PACKAGE_luci-app-store=y
+          CONFIG_LUCI_LANG_zh_Hans=y
+          CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
+          CONFIG_PACKAGE_wifi-scripts=y
+          CONFIG_PACKAGE_wireless-regdb=y
+          CONFIG_PACKAGE_iwinfo=y
+          # CONFIG_SIGNED_PACKAGES is not set
+          # CONFIG_SIGNATURE_CHECK is not set
+          CFG
+          sed -i 's/^          //' .config
+          bash .github/scripts/vendor.sh collections
+          bash .github/scripts/vendor.sh config .config
+          cat ".github/configs/wifi-closed-${CHIP}.config" >> .config
+          make defconfig > /dev/null
+
+          grep -q "^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_${DEV}=y$" .config \
+            || { echo "::error::机型 ${DEV} 未生效"; exit 1; }
+          echo '===== 闭源 mt_wifi 配置复核 ====='
+          for p in kmod-mt_wifi mtwifi-cfg wifi-scripts wireless-regdb luci-app-mtwifi-cfg \
+                   kmod-conninfra kmod-warp; do
+            grep -qE "^CONFIG_PACKAGE_${p}=y$" .config \
+              || { echo "::error::${p} 未生效（闭源 mt_wifi 将不可用）"; exit 1; }
+            echo "  [ok] $p"
+          done
+          grep -qE '^CONFIG_MTK_MT_WIFI=m$' .config \
+            || { echo '::error::CONFIG_MTK_MT_WIFI 未生效'; exit 1; }
+          echo "✔ MTK 闭源 mt_wifi（${CHIP}）配置栈已全部生效"
+
+      - name: 下载源码包
+        run: |
+          for i in 1 2 3; do
+            if make -j8 download < /dev/null; then echo '>>> 下载完成'; break; fi
+            echo ">>> 第 $i 次下载有失败项，重试"
+            sleep 15
+          done
+          make -j1 download < /dev/null 2>&1 | tail -20 || true
+
+      - name: 编译固件
+        run: |
+          export CCACHE_DIR CCACHE_MAXSIZE CCACHE_COMPRESS CCACHE_NOHASHDIR
+          mkdir -p "$CCACHE_DIR"
+          ccache -s 2>/dev/null || true
+          set -o pipefail
+          if make -j"$(nproc)" 2>&1 | tee build.log; then
+            echo '>>> ✅ 编译成功'
+          else
+            echo '::warning::并行编译失败，单线程复现真实错误'
+            make -j1 V=s 2>&1 | tee -a error.log || true
+            tail -150 error.log || true
+            exit 1
+          fi
+          ccache -s 2>/dev/null || true
+
+      - name: 上传编译日志（失败时）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-extra-${{ matrix.device }}
+          path: |
+            build.log
+            error.log
+            .config
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: 收集产物并硬校验闭源五件套
+        run: |
+          set -e
+          B=bin/targets/mediatek/filogic
+          mkdir -p out
+          shopt -s nullglob
+          for f in "$B"/*"${DEV}"*; do
+            case "$f" in
+              *.manifest|*sysupgrade*|*factory*) cp -f "$f" out/ ;;
+            esac
+          done
+          sysup=( out/*"${DEV}"*sysupgrade* )
+          [ "${#sysup[@]}" -ge 1 ] || { echo "::error::${DEV} 缺 sysupgrade 产物"; ls -lh "$B" | head -40; exit 1; }
+          if ls out | grep -qiE 'preloader|bl31|\.fip$|gpt'; then
+            echo '::error::产物混入引导工件，拒绝发布'; ls out; exit 1
+          fi
+          ( cd out && sha256sum ./* > sha256sums.txt )
+          echo "===== ${DEV} 产物 ====="
+          ls -lh out
+
+          mf=$(find "$B" -maxdepth 1 -name "*${DEV}*.manifest" | head -1 || true)
+          if [ -z "$mf" ]; then mf=$(find "$B" -maxdepth 1 -name '*.manifest' | head -1 || true); fi
+          [ -n "$mf" ] || { echo '::error::找不到 manifest，无法验证闭源驱动'; exit 1; }
+          echo "===== 镜像清单校验：${DEV} ====="
+          wifi_fail=0
+          for p in kmod-mt_wifi mtwifi-cfg wifi-scripts wireless-regdb luci-app-mtwifi-cfg; do
+            if grep -Eq "^${p}[[:space:]]" "$mf"; then
+              echo "  [ok] $p"
+            else
+              echo "::error::镜像 manifest 缺 ${p}（闭源 mt_wifi 无线将不可用）"
+              wifi_fail=1
+            fi
+          done
+          [ "$wifi_fail" -eq 0 ] || { echo '::error::闭源 WiFi 栈未全部进镜像'; exit 1; }
+          echo "✔ ${DEV} MTK 闭源 mt_wifi 五件套全部进镜像"
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: images-extra-${{ matrix.device }}
+          path: out/
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: 发布 Release
+        if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.make_release) || github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          DATE=$(TZ=Asia/Shanghai date +%Y%m%d)
+          TAG="immortalwrt-extra-closed-${DEV}-${DATE}"
+          if gh release view "$TAG" >/dev/null 2>&1; then TAG="${TAG}-r${GITHUB_RUN_NUMBER}"; fi
+          {
+            echo "### ImmortalWrt 闭源 WiFi 补测：${DEV}"
+            echo "- 源码：s9xxx/immortalwrt-mt798x-6.6 @ openwrt-24.10-6.6"
+            echo "- 驱动：MTK 闭源 mt_wifi（${CHIP}，WARP v2），非 mt76"
+            echo "- 验证：产物 manifest 已确认 kmod-mt_wifi / mtwifi-cfg / wifi-scripts / wireless-regdb / luci-app-mtwifi-cfg 五件套齐全"
+            echo "- 构建：${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo ""
+            echo "| 文件 | 大小 |"
+            echo "|---|---|"
+            ls -lh out | tail -n +2 | awk '{printf "| %s | %s |\n", $9, $5}'
+          } > notes.md
+          for i in 1 2 3 4 5; do
+            if gh release create "$TAG" out/* --title "ImmortalWrt 闭源 WiFi 补测 ${DEV} ${DATE}" --notes-file notes.md 2>/dev/null; then
+              echo ">>> 已发布 $TAG"
+              exit 0
+            fi
+            if gh release upload "$TAG" out/* --clobber; then
+              echo ">>> 已更新 $TAG"
+              exit 0
+            fi
+            sleep $((i * 20))
+          done
+          echo '::error::Release 上传失败，产物已保留在 Actions artifacts'
+          exit 1
