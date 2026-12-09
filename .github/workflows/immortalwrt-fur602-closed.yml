@@ -80,12 +80,20 @@ jobs:
             || { echo "::error::基线缺少 honor_fur-602 设备定义"; exit 1; }
           test -f target/linux/mediatek/dts/mt7981b-honor-fur-602.dts \
             || { echo "::error::基线缺少 FUR-602 DTS"; exit 1; }
-          # 本仓库若没有 vendor.sh / FUR-602 配置，回退使用源码树自带的版本
+          # 本仓库若没有 vendor.sh / FUR-602 配置，回退拉取 s9 分支的共用版本
+          # （锁定的 FUR-602 基线 commit 早于这两个文件加入仓库，故不能从 src 复制）
+          RAW_BASE=https://raw.githubusercontent.com/s9xxx/immortalwrt-mt798x-6.6/openwrt-24.10-6.6
           mkdir -p "$GITHUB_WORKSPACE/.github/scripts" "$GITHUB_WORKSPACE/.github/fur602"
-          [ -f "$GITHUB_WORKSPACE/.github/scripts/vendor.sh" ] \
-            || cp src/.github/scripts/vendor.sh "$GITHUB_WORKSPACE/.github/scripts/vendor.sh"
-          [ -f "$GITHUB_WORKSPACE/$CONFIG_FILE" ] \
-            || cp src/.github/fur602/honor_fur-602.config "$GITHUB_WORKSPACE/$CONFIG_FILE"
+          if [ ! -f "$GITHUB_WORKSPACE/.github/scripts/vendor.sh" ]; then
+            curl -fsSL "$RAW_BASE/.github/scripts/vendor.sh" \
+              -o "$GITHUB_WORKSPACE/.github/scripts/vendor.sh" \
+              || { echo "::error::无法获取共用 vendor.sh"; exit 1; }
+          fi
+          if [ ! -f "$GITHUB_WORKSPACE/$CONFIG_FILE" ]; then
+            curl -fsSL "$RAW_BASE/.github/fur602/honor_fur-602.config" \
+              -o "$GITHUB_WORKSPACE/$CONFIG_FILE" \
+              || { echo "::error::无法获取 FUR-602 闭源配置"; exit 1; }
+          fi
           # 修复 SDK 导入回归：ap_ioctl.c 第 28 行 "/*#include "rt_config.h" */" 被上游注释，
           # 导致 struct wifi_dev / mtwf_dbg_prt / wlan_operate_* 等声明全部不可见，
           # ap_ioctl.o 任何配置都编不过。恢复标准 SDK 伞形头文件。
