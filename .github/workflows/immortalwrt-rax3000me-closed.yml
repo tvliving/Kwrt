@@ -108,7 +108,7 @@ jobs:
           rm -rf openwrt .owrt-src
           for i in 1 2 3; do
             git clone -q --depth 1 -b openwrt-24.10-6.6 \
-              "https://github.com/${GITHUB_REPOSITORY}" .owrt-src && break
+              "https://github.com/s9xxx/immortalwrt-mt798x-6.6" .owrt-src && break
             echo "::warning::clone 第 $i 次失败，重试"
             rm -rf .owrt-src
             sleep 10
