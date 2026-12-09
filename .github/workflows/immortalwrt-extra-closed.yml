@@ -16,7 +16,7 @@ on:
           - ruijie_rg-x30e-stock
           - netcore_n60-pro
           - ruijie_rg-x60-pro-107m
-          - xiaomi_redmi-router-ax6000
+          - xiaomi_redmi-router-ax6000-ubootmod
           - cudy_tr3000-512mb-v1
       make_release:
         description: '编译完成后发布 Release'
@@ -66,7 +66,7 @@ jobs:
               ('ruijie_rg-x30e-stock', 'mt7981', 'mt7981b-ruijie-rg-x30e-stock', 'rgx30e'),
               ('netcore_n60-pro', 'mt7986', 'mt7986a-netcore-n60-pro', ''),
               ('ruijie_rg-x60-pro-107m', 'mt7986', 'mt7986a-ruijie-rg-x60-pro-107m', ''),
-              ('xiaomi_redmi-router-ax6000', 'mt7986', 'mt7986a-xiaomi-redmi-router-ax6000', ''),
+              ('xiaomi_redmi-router-ax6000-ubootmod', 'mt7986', 'mt7986a-xiaomi-redmi-router-ax6000-ubootmod', ''),
               ('cudy_tr3000-512mb-v1', 'mt7981', 'mt7981b-cudy-tr3000-v1-512mb', ''),
           ]
           sel = (os.environ.get('SEL') or 'all').strip()

@@ -2,7 +2,7 @@
 # Build ImmortalWrt-MT798x-6.6 (s9xxx) for lede/Kwrt 移植机型（mt798x / filogic）
 #=====================================================================================
 # 覆盖 tvliving/lede 有、immortalwrt-mt798x-6.6 原本没有的 filogic 设备（本 workflow 只编 MT7986 的 9 台）
-#   MT7986: clx_s20l / hf_m7986r1-emmc / hf_m7986r1-nand / ikuai_q6000 / ikuai_q6000-emmc / jdcloud_re-cs-05 / xiaomi_redmi-router-ax6000 / bananapi_bpi-r3-mini-emmc / bananapi_bpi-r3-mini-nand
+#   MT7986: clx_s20l / hf_m7986r1-emmc / hf_m7986r1-nand / ikuai_q6000 / ikuai_q6000-emmc / jdcloud_re-cs-05 / xiaomi_redmi-router-ax6000-ubootmod / bananapi_bpi-r3-mini-emmc / bananapi_bpi-r3-mini-nand
 #   待 uboot 支持（暂不参与编译，定义已在 filogic.mk 里）：
 #     mt7988: tplink_tl-7dr7299-v1 / mt7987: bananapi_bpi-r4-lite、glinet_gl-mt3600be、tenda_be12-pro
 #
@@ -41,7 +41,7 @@ env:
   DEVICE_LIST: >-
     clx_s20l hf_m7986r1-emmc hf_m7986r1-nand
     ikuai_q6000 ikuai_q6000-emmc jdcloud_re-cs-05
-    xiaomi_redmi-router-ax6000 bananapi_bpi-r3-mini-emmc bananapi_bpi-r3-mini-nand
+    xiaomi_redmi-router-ax6000-ubootmod bananapi_bpi-r3-mini-emmc bananapi_bpi-r3-mini-nand
 
 permissions:
   contents: write
