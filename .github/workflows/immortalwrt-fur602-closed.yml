@@ -330,7 +330,7 @@ jobs:
           if-no-files-found: error
 
       - name: 发布 Release
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.make_release == 'true' }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.make_release }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
