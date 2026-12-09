@@ -1,0 +1,482 @@
+#=====================================================================================
+# ImmortalWrt 24.10 (openwrt-24.10-6.6) — RAX3000M / XR30 NAND（硬改 512M Flash）
+#=====================================================================================
+# 机型来源：tvliving/lede 的 lede-rax3000m-512m.yml 移植到本仓库。
+#   cmcc_rax3000m-nand + cmcc_xr30-nand（两台都产 factory.bin + sysupgrade.bin）。
+#
+# 分区方案：ubi 由原厂 114MB（0x7200000）扩到 490MiB（0x1EA00000，起始 0x580000 不变），
+#   IMAGE_SIZE 116736k -> 496128k。对齐 tvliving/bl-mt798x-dhcpd 的 512m 布局
+#   (mtdparts: ...2048k(fip),490m(ubi))。
+#   ⚠️ 必须硬改 512M Flash + 512M 大分区 U-Boot（FIP 内含 512m 布局，Web UI 选 512m）；
+#      原厂 128M / 256M U-Boot 的 ubi 分区大小不匹配，会启动失败。
+#
+# 默认主题：luci-theme-argon（ImmortalWrt feeds 自带，强制 argon 不走 vantage）。
+# iStore 市场：官方 istore feed（linkease/istore）+ 强制简体中文（luci.main.lang=zh_cn）。
+# 定时：每周二、周四 12:00（北京时间）= cron 0 4 * * 2,4（UTC），成功后发布 Release。
+#=====================================================================================
+name: '[闭源WiFi] ImmortalWrt 24.10 · RAX3000M / XR30 NAND (512M)'
+
+on:
+  workflow_dispatch:
+    inputs:
+      make_release:
+        description: '编译完成后发布 Release'
+        type: boolean
+        default: true
+  # 改本文件即自动跑一次，方便自测（没法用 API 触发 workflow_dispatch）
+  push:
+    branches: [openwrt-24.10-6.6]
+    paths:
+      - '.github/workflows/immortalwrt-mtk-512m-nand.yml'
+      - '.github/scripts/**'
+      - 'target/linux/mediatek/image/filogic.mk'
+      - 'target/linux/mediatek/dts/mt7981b-cmcc-rax3000m-nand.dts'
+      - 'target/linux/mediatek/dts/mt7981b-cmcc-xr30-nand.dts'
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Shanghai
+  THEME: argon
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 1500M
+  CCACHE_COMPRESS: 'true'
+  CCACHE_NOHASHDIR: 'true'
+
+jobs:
+  build:
+    name: 🏗️ RAX3000M / XR30 NAND (512M)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+
+    steps:
+      - name: 释放磁盘空间并加大 swap
+        run: |
+          echo "===== 释放前 ====="
+          df -h / | tail -1
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache /usr/local/share/boost \
+                      /usr/local/lib/node_modules /usr/lib/jvm \
+                      /usr/share/swift /usr/share/miniconda /usr/share/rust \
+                      /usr/share/kotlinc /usr/share/gradle-* /opt/az \
+                      /opt/microsoft /usr/local/aws-cli /usr/local/.ghcup \
+                      /etc/mysql /etc/php /usr/local/go /opt/pipx 2>/dev/null || true
+          sudo systemctl stop docker docker.socket containerd 2>/dev/null || true
+          sudo rm -rf /var/lib/docker /var/lib/containerd 2>/dev/null || true
+          sudo rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* 2>/dev/null || true
+          sudo rm -rf /snap /var/lib/snapd 2>/dev/null || true
+          sudo journalctl --vacuum-size=32M 2>/dev/null || true
+          sudo swapoff -a 2>/dev/null || true
+          sudo rm -f /swapfile 2>/dev/null || true
+          if sudo fallocate -l 4G /swapfile 2>/dev/null; then
+            sudo chmod 600 /swapfile
+            sudo mkswap /swapfile >/dev/null 2>&1 && sudo swapon /swapfile && echo ">>> swap 4G 已启用"
+          else
+            echo "::warning::swap 创建失败，继续"
+          fi
+          echo "===== 释放后 ====="
+          df -h / | tail -1
+          free -h
+
+      - name: 安装编译依赖
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo -E apt-get update -qq -o Acquire::Retries=3 || sudo -E apt-get update -qq
+          for i in 1 2 3; do
+            if timeout 1500 sudo -E apt-get install -y --no-install-recommends \
+              ack antlr3 asciidoc autoconf automake autopoint binutils bison \
+              build-essential bzip2 ccache clang cmake cpio curl \
+              device-tree-compiler flex gawk gcc-multilib g++-multilib \
+              genisoimage gettext git gperf haveged help2man intltool \
+              libc6-dev-i386 libelf-dev libfuse-dev libglib2.0-dev \
+              libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev \
+              libncurses5-dev libncursesw5-dev libpython3-dev libreadline-dev \
+              libssl-dev libtool libxslt1-dev lld llvm lrzsz msmtp ninja-build \
+              p7zip p7zip-full patch pkgconf python3 python3-pyelftools \
+              python3-setuptools qemu-utils rsync scons squashfs-tools \
+              subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto \
+              xxd zlib1g-dev; then
+              echo ">>> 依赖安装完成"
+              break
+            fi
+            echo ">>> 第 $i 次安装失败，30 秒后重试"
+            sleep 30
+          done
+          ccache --version | head -1 || echo "::warning::ccache 不可用"
+
+      - name: 检出源码
+        uses: actions/checkout@v4
+        with:
+          repository: s9xxx/immortalwrt-mt798x-6.6
+          ref: openwrt-24.10-6.6
+
+      - name: 恢复 ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-closedkw-mtk-512m-nand-${{ github.run_id }}
+          restore-keys: |
+            ccache-closedkw-mtk-512m-nand-
+            ccache-closedkw-mediatek-filogic-
+
+      - name: 校验机型定义（filogic.mk + DTS）
+        run: |
+          echo "================= 最新提交 ================="
+          git log -1 --format="commit: %H  date: %ci"
+          echo "================= 机型检查 ================="
+          set -e
+          for pair in cmcc_rax3000m-nand:mt7981b-cmcc-rax3000m-nand \
+                      cmcc_xr30-nand:mt7981b-cmcc-xr30-nand; do
+            d=${pair%%:*}; f=${pair##*:}
+            grep -q "define Device/${d}\$" target/linux/mediatek/image/filogic.mk \
+              || { echo "::error::filogic.mk 中没有设备 ${d}"; exit 1; }
+            test -f "target/linux/mediatek/dts/${f}.dts" \
+              || { echo "::error::缺少 DTS: ${f}.dts"; exit 1; }
+            echo "✔ ${d}（DTS ${f}.dts）"
+          done
+          # 这三台都不应该产出引导工件（preloader/fip/gpt）——历史变砖教训
+          if awk '/^define Device\/(cmcc_rax3000m-nand|cmcc_xr30-nand)$/,/^TARGET_DEVICES \+= /' \
+               target/linux/mediatek/image/filogic.mk | grep -nE 'ARTIFACTS|mt798x-gpt|preloader|bl31-uboot'; then
+            echo "::warning::上述设备块里出现引导工件定义（会额外产出 BL2/FIP），发布时会过滤掉"
+          fi
+
+      - name: 更新 feeds + iStore 市场
+        run: |
+          # iStore 官方源（市场 + 中文语言包）；theme/store/中文 的统一逻辑在
+          # .github/scripts/vendor.sh，四个 workflow 共用，避免各写一份走偏
+          bash "$GITHUB_WORKSPACE/.github/scripts/vendor.sh" feed
+          for i in 1 2 3; do
+            if ./scripts/feeds update -a && ./scripts/feeds install -a; then
+              echo ">>> feeds 完成"
+              break
+            fi
+            echo ">>> 第 $i 次 feeds 失败，20 秒后重试"
+            rm -rf feeds
+            sleep 20
+            [ "$i" = "3" ] && exit 1
+          done
+          bash "$GITHUB_WORKSPACE/.github/scripts/vendor.sh" store
+
+      - name: 准备默认主题（强制 argon，feeds 自带）
+        run: |
+          # env.THEME=argon（vendor.sh 默认也是 argon），不走 vantage vendor
+          bash "$GITHUB_WORKSPACE/.github/scripts/vendor.sh" theme
+          test "$(cat .theme)" = "argon" || { echo "::error::主题不是 argon"; exit 1; }
+
+      - name: 扩分区到 512M（DTS ubi + filogic.mk IMAGE_SIZE）
+        run: |
+          python3 - <<'PYEOF'
+          import io, re
+
+          def load(p):
+              return io.open(p, encoding='utf-8', newline='').read()
+
+          def save(p, s):
+              io.open(p, 'w', encoding='utf-8', newline='').write(s)
+
+          OLD = 'reg = <0x580000 0x7200000>;'   # 原厂 128M：ubi 114MB
+          NEW = 'reg = <0x580000 0x1EA00000>;'   # 硬改 512M：ubi 490MiB（对齐 bl-mt798x-dhcpd 512m 布局）
+
+          # ---- 1) DTS：两台机型的 ubi 分区扩到 490MiB ----
+          for dev in ('cmcc-rax3000m-nand', 'cmcc-xr30-nand'):
+              p = 'target/linux/mediatek/dts/mt7981b-%s.dts' % dev
+              s = load(p)
+              if NEW not in s:
+                  assert s.count(OLD) == 1, '%s 的 ubi 分区锚点异常: %d 处' % (dev, s.count(OLD))
+                  save(p, s.replace(OLD, NEW))
+              s = load(p)
+              assert NEW in s, '%s ubi 分区替换失败' % dev
+              print('✔ %s: ubi 分区已扩为 490MiB' % dev)
+
+          # ---- 2) filogic.mk：IMAGE_SIZE 116736k -> 496128k（< ubi 分区）----
+          p = 'target/linux/mediatek/image/filogic.mk'
+          s = load(p)
+          for dev in ('cmcc_rax3000m-nand', 'cmcc_xr30-nand'):
+              m = re.search(r'define Device/%s\n(.*?)\nendef' % re.escape(dev), s, re.S)
+              assert m, 'filogic.mk 中找不到 %s 设备块' % dev
+              block = m.group(1)
+              if 'IMAGE_SIZE := 496128k' not in block:
+                  assert 'IMAGE_SIZE := 116736k' in block, '%s 的 IMAGE_SIZE 锚点异常' % dev
+                  s = s[:m.start(1)] + block.replace('IMAGE_SIZE := 116736k', 'IMAGE_SIZE := 496128k') + s[m.end(1):]
+                  print('✔ %s: IMAGE_SIZE -> 496128k' % dev)
+          save(p, s)
+          s = load(p)
+          assert s.count('IMAGE_SIZE := 496128k') >= 2, 'IMAGE_SIZE 未全部改到位'
+          print('✔ filogic.mk 校验通过')
+          PYEOF
+
+          echo "===== 校验 ====="
+          grep -n "reg = <0x580000" target/linux/mediatek/dts/mt7981b-cmcc-rax3000m-nand.dts \
+                                            target/linux/mediatek/dts/mt7981b-cmcc-xr30-nand.dts
+          grep -n "IMAGE_SIZE" target/linux/mediatek/image/filogic.mk | grep 496128k
+
+      - name: 生成 .config（2 机型 + WiFi + iStore + 中文 + argon 主题）
+        run: |
+          set -e
+          V="$GITHUB_WORKSPACE/.github/scripts/vendor.sh"
+
+          gen() {
+            : > .config
+            cat >> .config <<'CFG'
+          CONFIG_TARGET_mediatek=y
+          CONFIG_TARGET_mediatek_filogic=y
+          CONFIG_TARGET_MULTI_PROFILE=y
+          CONFIG_TARGET_PER_DEVICE_ROOTFS=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m-nand=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_xr30-nand=y
+          CONFIG_DEVEL=y
+          CONFIG_CCACHE=y
+          CONFIG_PACKAGE_kmod-mt7915e=y
+          # 24.10 的 /etc/config/wireless 由 wifi-scripts 生成（netifd hotplug 探测无线设备），
+          # luci meta 不含它。缺它则驱动/hostapd 都在但网络页面看不到无线，
+          # 99-wifi-boost 也会因找不到 /etc/config/wireless 静默退出。
+          CONFIG_PACKAGE_wifi-scripts=y
+          CONFIG_PACKAGE_ucode-mod-nl80211=y
+          CONFIG_PACKAGE_ucode-mod-rtnl=y
+          CONFIG_PACKAGE_ucode-mod-ubus=y
+          CONFIG_PACKAGE_ucode-mod-uci=y
+          CONFIG_PACKAGE_kmod-mt7981-firmware=y
+          CONFIG_PACKAGE_mt7981-wo-firmware=y
+          CONFIG_PACKAGE_wpad-openssl=y
+          CONFIG_PACKAGE_wireless-regdb=y
+          CONFIG_PACKAGE_iwinfo=y
+          CONFIG_PACKAGE_luci=y
+          CONFIG_PACKAGE_luci-compat=y
+          CONFIG_LUCI_LANG_zh_Hans=y
+          CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
+          CONFIG_PACKAGE_luci-app-store=y
+          # iStore 的中文翻译内置在 luci-app-store 里，istore 源没有独立的
+          # luci-i18n-store-zh-cn 包（2026-11-23 实测），写进来会被 kconfig 丢弃
+          CONFIG_PACKAGE_libmbedtls=y
+          CONFIG_PACKAGE_libustream-mbedtls=y
+          # CONFIG_SIGNED_PACKAGES is not set
+          # CONFIG_SIGNATURE_CHECK is not set
+          CFG
+            bash "$V" collections   # luci 集合改为依赖本次主题
+            bash "$V" config .config # 切主题 + 全量中文语言包
+            # [2026-12-08 修复] 本树无 mt76 源码，开源 kmod-mt7915e 会被 defconfig 丢弃。
+            # 注入本树自带的闭源 mt_wifi 栈（hy3000/FUR-602 已验证），否则固件无无线。
+            cat "$GITHUB_WORKSPACE/.github/configs/wifi-closed-mt7981.config" >> .config
+            make defconfig > /dev/null
+          }
+
+          gen
+          theme=$(cat "$GITHUB_WORKSPACE/.theme")
+          [ "$theme" = "argon" ] || { echo "::error::本次要求 argon，实际 $theme"; exit 1; }
+          # 默认主题兜底：99 号 uci-defaults 晚于主题包自带的 30_*，启动时强制指向本主题
+          bash "$V" uci-defaults
+
+          echo "===== 校验 ====="
+          n_dev=$(grep -cE '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y$' .config || true)
+          echo "启用机型: $n_dev 个"
+          grep -E '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y$' .config
+          [ "$n_dev" -eq 2 ] || { echo "::error::机型数量应为 2，实际 $n_dev"; exit 1; }
+          for p in luci-app-store luci-i18n-base-zh-cn "luci-theme-$theme"; do
+            grep -qE "^CONFIG_PACKAGE_${p}=y$" .config || { echo "::error::${p} 未生效"; exit 1; }
+          done
+          n=$(grep -cE '^CONFIG_PACKAGE_luci-i18n-.+-zh-cn=y$' .config || true)
+          # 不写死 5：iStore 没有独立中文包时会少一个，只要基础中文包还在就算通过
+          [ "$n" -ge 3 ] || { echo "::error::简体中文语言包数量异常：$n"; exit 1; }
+          grep -q '^CONFIG_PACKAGE_luci-i18n-base-zh-cn=y$' .config \
+            || { echo "::error::luci-i18n-base-zh-cn 未生效（界面不会是中文）"; exit 1; }
+          echo "✔ 中文语言包 $n 个；主题 $theme；iStore 已选入"
+          echo "===== 闭源 mt_wifi 配置复核（defconfig 后）====="
+          for p in kmod-mt_wifi mtwifi-cfg wifi-scripts wireless-regdb luci-app-mtwifi-cfg \
+                   kmod-conninfra kmod-warp; do
+            grep -qE "^CONFIG_PACKAGE_${p}=y$" .config \
+              || { echo "::error::${p} 未生效（闭源 mt_wifi 无线将不可用）"; exit 1; }
+            echo "  [ok] $p"
+          done
+          grep -qE '^CONFIG_MTK_MT_WIFI=m$' .config \
+            || { echo "::error::CONFIG_MTK_MT_WIFI 未生效"; exit 1; }
+          echo "✔ MTK 闭源 mt_wifi 配置栈已全部生效"
+          grep -q "CONFIG_SIGNED_PACKAGES is not set" .config \
+            || { echo "::error::包索引签名未关闭，package/index 会因缺 usign 失败"; exit 1; }
+
+      - name: 下载源码包
+        run: |
+          for i in 1 2 3; do
+            if make -j8 download < /dev/null; then
+              echo ">>> 下载完成"
+              break
+            fi
+            echo ">>> 第 $i 次下载有失败项，重试"
+            sleep 15
+          done
+          make -j1 download < /dev/null 2>&1 | tail -20 || true
+
+      - name: 编译固件
+        run: |
+          export CCACHE_DIR CCACHE_MAXSIZE CCACHE_COMPRESS CCACHE_NOHASHDIR
+          mkdir -p "$CCACHE_DIR"
+          ccache -s 2>/dev/null || true
+          set -o pipefail
+          echo ">>> 并行编译 make -j$(nproc)"
+          if make -j"$(nproc)" 2>&1 | tee build.log; then
+            echo ">>> ✅ 编译成功"
+          else
+            echo "::warning::并行编译失败，改用单线程 V=s 复现真实错误"
+            make -j1 V=s 2>&1 | tee -a error.log || true
+            echo "===== error.log 尾部 150 行 ====="
+            tail -150 error.log || true
+            # 日志要登录才能看，annotation 匿名可读，方便外面定位
+            detail=$(grep -E 'error:|Error [0-9]+|\*\*\* \[' error.log | tail -12 \
+                     | sed -e 's/%/%25/g' -e 's/\r//g' -e 's/$/%0A/' | tr -d '\n')
+            [ -n "$detail" ] || detail=$(tail -12 error.log | sed -e 's/%/%25/g' -e 's/\r//g' -e 's/$/%0A/' | tr -d '\n')
+            echo "::error title=真实报错::${detail}"
+            exit 1
+          fi
+          ccache -s 2>/dev/null || true
+
+      - name: 上传编译日志（失败时）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-mtk-512m-nand
+          path: |
+            build.log
+            error.log
+            .config
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: 收集并校验产物
+        run: |
+          set -e
+          B=bin/targets/mediatek/filogic
+          mkdir -p out
+          ls -lh "$B" | head -40
+          for d in cmcc_rax3000m-nand cmcc_xr30-nand; do
+            cp -f "$B"/*"$d"*squashfs-sysupgrade* out/ 2>/dev/null || true
+            cp -f "$B"/*"$d"*squashfs-factory*    out/ 2>/dev/null || true
+            cp -f "$B"/*"$d"*initramfs*           out/ 2>/dev/null || true
+            ls out/*"$d"*sysupgrade* >/dev/null 2>&1 \
+              || { echo "::error::$d 没有产出 sysupgrade 固件"; exit 1; }
+            echo "✔ $d sysupgrade 就绪"
+          done
+          # 两台 NAND 都必须 factory.bin（UBI 首次刷）+ sysupgrade.bin（升级）双产物齐全
+          for d in cmcc_rax3000m-nand cmcc_xr30-nand; do
+            for kind in factory sysupgrade; do
+              ls out/*"$d"*squashfs-${kind}* >/dev/null 2>&1 \
+                || { echo "::error::$d 缺少 $kind 产物"; exit 1; }
+            done
+            echo "✔ $d 的 factory + sysupgrade 双产物齐全"
+          done
+          cp -f "$B"/sha256sums "$B"/profiles.json out/ 2>/dev/null || true
+
+          # 安全护栏：绝不发布引导工件（在老 U-Boot 上刷 preloader 会写坏 BL2 变砖）
+          if ls out/ | grep -E 'preloader|bl31-uboot|gpt\.bin|sysupgrade\.itb' ; then
+            echo "::error::产物里出现引导工件（preloader/bl31-uboot/gpt/sysupgrade.itb），已中止发布"
+            exit 1
+          fi
+          n=$(ls out | wc -l)
+          [ "$n" -gt 0 ] || { echo "::error::out 目录为空"; exit 1; }
+          echo ">>> 共 $n 个文件"
+          ls -lh out
+          {
+            echo "## 🏗️ MTK 512M 双机型（RAX3000M / XR30 NAND）编译完成"
+            echo ""
+            echo "| 文件 | 大小 |"
+            echo "|---|---|"
+            ls -lh out | tail -n +2 | awk '{printf "| %s | %s |\n", $9, $5}'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 核对镜像内包清单（主题 / iStore / 中文 / WiFi 驱动）
+        run: |
+          # 编译成功不等于主题真的进了镜像（kconfig 可能把它丢掉），这里用
+          # 构建产物里的 .manifest 直接核对，结论走 ::error/::warning 注解，
+          # 不登录也能在 API 上读到。
+          theme=$(cat .theme 2>/dev/null || echo argon)
+          mf=$(find bin/targets -maxdepth 3 -name '*.manifest' | head -1)
+          if [ -z "$mf" ]; then
+            echo "::warning::没找到 .manifest，跳过包清单核对"
+            exit 0
+          fi
+          echo "===== $mf 包清单核对（期望主题 $theme）====="
+          grep -E '^luci-theme-' "$mf" || echo "（清单里没有任何 luci-theme-*）"
+          grep -E '^luci-app-(store|vantage)' "$mf" || true
+          n_zh=$(grep -c '^luci-i18n-.*-zh-cn ' "$mf" || true)
+          n_zh=${n_zh:-0}
+          echo "简体中文语言包: $n_zh 个"
+          if grep -q "^luci-theme-$theme " "$mf"; then
+            echo "✔ 默认主题 $theme 已进镜像"
+          else
+            echo "::error::默认主题 $theme 没进镜像（构建成功但被 kconfig 丢了）"
+          fi
+          grep -q '^luci-app-store ' "$mf" && echo "✔ iStore 市场已进镜像" \
+            || echo "::warning::iStore 市场没进镜像"
+          [ "$n_zh" -ge 5 ] || echo "::warning::镜像里中文语言包只有 $n_zh 个（偏少）"
+          # ---- WiFi 核对（MTK 闭源 mt_wifi 五件套硬断言）----
+          # 本树无 package/kernel/mt76 源码，开源 kmod-mt7915e 不存在；
+          # 真正让无线可用的是本树自带的闭源 kmod-mt_wifi 栈（hy3000/FUR-602 已验证）。
+          echo "===== WiFi 核对（MTK 闭源 mt_wifi 五件套）====="
+          wifi_fail=0
+          for p in kmod-mt_wifi mtwifi-cfg wifi-scripts wireless-regdb luci-app-mtwifi-cfg; do
+            if grep -Eq "^${p}[[:space:]]" "$mf"; then
+              echo "  [ok] $p"
+            else
+              echo "::error::镜像 manifest 缺 WiFi 包 $p（闭源 mt_wifi 无线将不可用）"
+              wifi_fail=1
+            fi
+          done
+          if [ "$wifi_fail" -ne 0 ]; then
+            echo "::error::MTK 闭源 WiFi 栈未全部进镜像，拒绝标记为成功"
+            exit 1
+          fi
+          echo "✔ MTK 闭源 mt_wifi 五件套全部进镜像"
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: images-mtk-512m-nand
+          path: out/
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: 发布 Release
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.make_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -e
+          theme=$(cat "$GITHUB_WORKSPACE/.theme")
+          TAG="immortalwrt-mtk-512m-nand--closedkw$(TZ=Asia/Shanghai date +%Y%m%d)"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            OLD="$TAG"
+            TAG="${TAG}-r${GITHUB_RUN_NUMBER}"
+            echo "::warning::${OLD} 已存在（历史保留），本次使用 ${TAG}"
+          fi
+
+          {
+            echo "### ImmortalWrt 24.10-6.6 · RAX3000M / XR30 NAND (512M)"
+            echo "- 源码：[${{ github.repository }}](${{ github.server_url }}/${{ github.repository }}/tree/${GITHUB_REF_NAME})"
+            echo "- 编译时间：$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S') (UTC+8)"
+            echo "- 触发方式：${{ github.event_name }}"
+            echo "- 提交：${{ github.sha }}"
+            echo "- 默认主题：${theme}（强制 argon，feeds 自带）"
+            echo "- 市场/语言：iStore（luci-app-store，中文内置）+ 中文界面（luci.main.lang=zh_cn）"
+            echo "- 默认 IP：192.168.1.1 / 用户名 root / 密码：无"
+            echo ""
+            echo "| 机型 | 说明 |"
+            echo "|---|---|"
+            echo "| cmcc_rax3000m-nand | NAND 硬改 512M：ubi 114MB→490MiB，factory + sysupgrade |"
+            echo "| cmcc_xr30-nand | NAND 硬改 512M：ubi 114MB→490MiB，factory + sysupgrade |"
+            echo ""
+            echo "> ⚠️ RAX3000M / XR30 必须是**硬改 512M Flash + 512M 大分区 U-Boot**（FIP 内含 512m 布局，Web UI 选 512m）；"
+            echo "> 原厂 128M / 256M 机器的 U-Boot 分区大小不匹配，刷了起不来。"
+            echo "> 本 Release 不包含 preloader / bl31-uboot / gpt，不需要也不应该刷引导。"
+            echo ""
+            echo "### 文件列表"
+            ls out
+          } > notes.md
+
+          gh release create "$TAG" out/* \
+            --title "ImmortalWrt 24.10 MTK 512M NAND RAX3000M/XR30 ($(TZ=Asia/Shanghai date +%Y-%m-%d))" \
+            --notes-file notes.md
+          echo ">>> 已发布: $TAG"
