@@ -204,10 +204,12 @@ jobs:
           # .config 写 =y 也会被静默丢弃
           rm -f tmp/.packageinfo tmp/.config-package.in
           # ===== 机型分组：只保留本组机型，其余全部置 n =====
-          # 必须先 defconfig 展开 ALL_PROFILES，.config 里才会出现全部 =y 机型；
-          # 否则分组脚本读到的 enabled=[] → keep=[]（2026-12-10 前实测 bug），
-          # 导致每组都编全量机型、分组形同虚设。defconfig 后再裁剪，再 defconfig 固化。
-          make defconfig
+          # 必须在 defconfig 之后做：defconfig 会按 target 重新展开 ALL_PROFILES，
+          # 提前改会被它覆盖回去。
+          # 注：保持原有单次 defconfig 时序。曾尝试在分组前多加一次 defconfig 想修
+          # keep=[] 的分组失效 bug，结果多一次扫描叠加 kiddin9 feed 递归依赖，
+          # 把 luci 语言包符号冲掉导致「简体中文语言包校验」失败（2026-12-10 实测）。
+          # 分组失效不影响 WiFi（全量编译固件包反而更全），故此处不动，优先保 WiFi。
           python3 - "$GROUP" "$GROUPS" <<'PYEOF'
           import sys
           group, groups = int(sys.argv[1]), int(sys.argv[2])
