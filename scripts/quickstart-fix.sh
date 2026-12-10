@@ -31,6 +31,7 @@ fi
 
 python3 - "$CTRL" <<'PY'
 import io
+import re
 import sys
 
 p = sys.argv[1]
@@ -38,13 +39,23 @@ s = io.open(p, encoding="utf-8").read()
 old = [
     'entry({"admin", "quickstart"}, template("quickstart/home")).leaf = true',
     'entry({"admin", "quickstart"}, template("quickstart/home"), _("Home"), 1).leaf = true',
+    'entry({"admin", "quickstart"}, template("quickstart/home"), _("QuickStart"), 1).leaf = true',
+    'entry({"admin", "quickstart"}, template("quickstart/home"), _("Quickstart"), 1).leaf = true',
 ]
 new = 'entry({"admin", "quickstart"}, template("quickstart/home"), _("首页"), 1).leaf = true'
+changed = False
 for v in old:
     if v in s:
         s = s.replace(v, new)
+        changed = True
+if not changed:
+    # 上游标题会从 Home 改成 QuickStart 等；按结构匹配，兼容任意标题文案
+    s, n = re.subn(
+        r'entry\(\{"admin", "quickstart"\}, template\("quickstart/home"\), [^\n]*?\)\.leaf = true',
+        new, s)
+    changed = n > 0
 io.open(p, "w", encoding="utf-8", newline="\n").write(s)
-print("[ok] controller 首页菜单已设为「首页」")
+print("[ok] controller 首页菜单已设为「首页」" if changed else "[warn] 未匹配到 quickstart 首页菜单项")
 PY
 
 grep -q 'template("quickstart/home"), _("首页"), 1' "$CTRL" \
