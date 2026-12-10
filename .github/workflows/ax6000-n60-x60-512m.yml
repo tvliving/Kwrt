@@ -1,0 +1,240 @@
+# Kwrt — AX6000 / N60 Pro / X60 Pro (512MB NAND, 大分区 ubootmod)
+# 配方仓库：本 workflow 先 clone 上游源码到 openwrt/，再派生三台 512M 机型并编译。
+#   xiaomi_redmi-router-ax6000-512rom  红米 AX6000（OpenWrt U-Boot 布局 + 512M NAND）
+#   netcore_n60-pro-512rom             磊科 N60 Pro（512M NAND）
+#   ruijie_rg-x60-pro-512rom           锐捷 RG-X60 Pro（512M NAND）
+# 主题：vantage；定时：45 14 * * 6；iStore + 简体中文（市场中文包补齐 + 强制中文显示）。
+# ⚠️ 三台原厂 128MB NAND，须换 512MB 颗粒 + 大分区 U-Boot；原厂机器会被 compatible 拒绝升级（防变砖）。
+name: Kwrt · AX6000 / N60 Pro / X60 Pro (512M NAND)
+
+on:
+  schedule:
+    - cron: '45 14 * * 6'
+  workflow_dispatch:
+    inputs:
+      make_release:
+        description: '编译完成后发布 Release'
+        type: boolean
+        default: true
+permissions:
+  contents: write
+concurrency:
+  group: ${github.workflow}-${github.ref}
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Shanghai
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 8G
+  CCACHE_COMPRESS: 'true'
+  CCACHE_NOHASHDIR: 'true'
+  THEME: vantage
+
+jobs:
+  build:
+    name: 🏗️ AX6000 / N60 Pro / X60 Pro (512M NAND)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: 检出构建配方
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 释放磁盘空间并加大 swap
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost 2>/dev/null || true
+          sudo systemctl stop docker docker.socket containerd 2>/dev/null || true
+          sudo rm -rf /var/lib/docker /var/lib/containerd 2>/dev/null || true
+          sudo swapoff -a 2>/dev/null || true; sudo rm -f /swapfile 2>/dev/null || true
+          if sudo fallocate -l 4G /swapfile 2>/dev/null; then sudo chmod 600 /swapfile; sudo mkswap /swapfile >/dev/null 2>&1 && sudo swapon /swapfile; fi
+          df -h / | tail -1
+
+      - name: 安装编译依赖
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo -E apt-get update -qq -o Acquire::Retries=3 || sudo -E apt-get update -qq
+          for i in 1 2 3; do
+            if timeout 1500 sudo -E apt-get install -y --no-install-recommends \
+              ack antlr3 asciidoc autoconf automake autopoint binutils bison \
+              build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler \
+              flex gawk gcc-multilib g++-multilib genisoimage gettext git gperf \
+              haveged help2man intltool libc6-dev-i386 libelf-dev libfuse-dev \
+              libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev \
+              libncurses-dev libncurses5-dev libncursesw5-dev libpython3-dev \
+              libreadline-dev libssl-dev libtool libxslt1-dev lld llvm lrzsz \
+              msmtp ninja-build p7zip p7zip-full patch pkgconf python3 \
+              python3-pyelftools python3-setuptools qemu-utils rsync scons \
+              squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim \
+              wget xmlto xxd zlib1g-dev; then echo ">>> deps ok"; break; fi
+            echo ">>> retry $i"; sleep 30
+          done
+          ccache --version | head -1
+
+      - name: 恢复 ccache
+        uses: actions/cache@v4
+        with:
+          path: ${ env.CCACHE_DIR }
+          key: ccache-kwrt-mt7986-512m-${{ github.run_id }}
+          restore-keys: |
+            ccache-kwrt-mt7986-512m-
+            ccache-mt7986-filogic-
+
+      - name: 克隆上游源码（https://github.com/openwrt/openwrt openwrt-25.12）
+        run: |
+          for i in 1 2 3; do
+            git clone -q --depth 1 -b "openwrt-25.12" https://github.com/openwrt/openwrt openwrt && break
+            echo "::warning::clone 第 $i 次失败"; rm -rf openwrt; sleep 10
+          done
+          [ -d openwrt ] || { echo "::error::源码克隆失败"; exit 1; }
+          git -C openwrt log -1 --format="commit: %H %ci"
+
+      - name: 派生三台 512M 机型（dts + filogic.mk + 02_network）
+        working-directory: openwrt
+        run: |
+          python3 "$GITHUB_WORKSPACE/.github/scripts/add-512m-devices.py"
+          for p in xiaomi_redmi-router-ax6000-512rom netcore_n60-pro-512rom ruijie_rg-x60-pro-512rom; do
+            grep -q "define Device/$p$" target/linux/mediatek/image/filogic.mk || { echo "::error::$p 缺失"; exit 1; }
+          done
+          echo "✔ 三台 512M 机型派生完成"
+
+      - name: 更新 feeds + iStore + 主题 + 中文
+        working-directory: openwrt
+        run: |
+          # 本仓库无 vendor.sh：vantage 是第三方主题，需 vendor 进 package/
+          if [ "vantage" = "vantage" ]; then
+            mkdir -p package
+            for i in 1 2 3; do
+              git clone -q --depth 1 --filter=blob:none --sparse https://github.com/anothaDev/luci-theme-vantage /tmp/vtheme && break
+              sleep 5
+            done
+            if [ -d /tmp/vtheme ]; then
+              (cd /tmp/vtheme && git sparse-checkout set luci-theme-vantage luci-app-vantage >/dev/null 2>&1) || true
+              cp -a /tmp/vtheme/luci-theme-vantage package/ 2>/dev/null || true
+              cp -a /tmp/vtheme/luci-app-vantage package/ 2>/dev/null || true
+            fi
+            ./scripts/feeds install -d y luci-theme-vantage 2>/dev/null || true
+            echo "CONFIG_PACKAGE_luci-theme-vantage=y" >> /tmp/theme.conf
+          fi
+
+          # 强制全量简体中文语言包 + iStore 市场 + 强制中文显示
+          for i in 1 2 3; do
+            ./scripts/feeds update -a && ./scripts/feeds install -a && break
+            echo ">>> feeds retry $i"; rm -rf feeds; sleep 20
+          done
+          ./scripts/feeds install -d y -p istore luci-app-store 2>/dev/null || true
+          if [ -d feeds/istore/luci-i18n-store-zh-cn ]; then
+            ./scripts/feeds install -d y -p istore luci-i18n-store-zh-cn 2>/dev/null || true
+          fi
+          echo "CONFIG_PACKAGE_luci-app-store=y" > /tmp/vendor_istore.conf
+
+      - name: 生成 .config（3 机型 + WiFi + iStore + 中文 + vantage）
+        working-directory: openwrt
+        run: |
+          set -e
+          cat > .config <<'CFG'
+          CONFIG_TARGET_mediatek=y
+          CONFIG_TARGET_mediatek_filogic=y
+          CONFIG_TARGET_MULTI_PROFILE=y
+          CONFIG_TARGET_PER_DEVICE_ROOTFS=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_xiaomi_redmi-router-ax6000-512rom=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_netcore_n60-pro-512rom=y
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_ruijie_rg-x60-pro-512rom=y
+          CONFIG_DEVEL=y
+          CONFIG_CCACHE=y
+          CONFIG_PACKAGE_kmod-mt7915e=y
+          CONFIG_PACKAGE_kmod-mt7986-firmware=y
+          CONFIG_PACKAGE_mt7986-wo-firmware=y
+          CONFIG_PACKAGE_wpad-openssl=y
+          CONFIG_PACKAGE_wireless-regdb=y
+          CONFIG_PACKAGE_iwinfo=y
+          CONFIG_PACKAGE_wifi-scripts=y
+          CONFIG_PACKAGE_luci=y
+          CONFIG_PACKAGE_luci-compat=y
+          CONFIG_PACKAGE_luci-app-store=y
+          CONFIG_LUCI_LANG_zh_Hans=y
+          CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
+          CONFIG_PACKAGE_libmbedtls=y
+          CONFIG_PACKAGE_libustream-mbedtls=y
+          CONFIG_PACKAGE_luci-theme-vantage=y
+          # CONFIG_SIGNED_PACKAGES is not set
+          # CONFIG_SIGNATURE_CHECK is not set
+          CFG
+          # 补齐所有可用的 luci-i18n-*-zh-cn（市场中文语言包）
+          rm -f tmp/.packageinfo tmp/.config-package.in
+          make defconfig >/dev/null
+          awk '/^config PACKAGE_luci-i18n-.+-zh-cn$/.{print "CONFIG_"$2"=y"}' tmp/.config-package.in >> .config
+          echo "CONFIG_CCACHE=y" >> .config
+          make defconfig >/dev/null
+          # 强制中文显示（uci-defaults）
+          mkdir -p files/etc/uci-defaults
+          cat > files/etc/uci-defaults/zzz-zh-cn <<'UCI'
+          uci -q set luci.main.lang='zh-cn'
+          uci -q commit luci
+          UCI
+          echo "===== 校验 ====="
+          n=$(grep -cE '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y$' .config || true)
+          [ "$n" -eq 3 ] || { echo "::error::机型数 $n != 3"; exit 1; }
+          grep -q '^CONFIG_PACKAGE_luci-app-store=y$' .config || { echo "::error::iStore 未生效"; exit 1; }
+          grep -q '^CONFIG_PACKAGE_luci-theme-vantage=y$' .config || echo "::warning::主题包 vantage 未在 .config（可能依赖未满足）"
+          zh=$(grep -cE '^CONFIG_PACKAGE_luci-i18n-.+-zh-cn=y$' .config || true)
+          echo "✔ 机型 $n；中文语言包 $zh；主题 vantage"
+
+      - name: 下载源码包
+        working-directory: openwrt
+        run: |
+          for i in 1 2 3; do make -j8 download < /dev/null && break; sleep 15; done
+          make -j1 download < /dev/null 2>&1 | tail -20 || true
+
+      - name: 编译固件
+        working-directory: openwrt
+        run: |
+          export CCACHE_DIR CCACHE_MAXSIZE CCACHE_COMPRESS CCACHE_NOHASHDIR
+          mkdir -p "$CCACHE_DIR"; ccache -z 2>/dev/null || true
+          set -o pipefail
+          if make -j"$(nproc)" 2>&1 | tee build.log; then echo ">>> 编译成功"; else
+            make -j1 V=s 2>&1 | tee -a error.log || true
+            tail -120 error.log || true; exit 1
+          fi
+          ccache -s 2>/dev/null || true
+
+      - name: 收集并校验产物
+        run: |
+          set -e
+          B=openwrt/bin/targets/mediatek/filogic; mkdir -p out
+          for d in xiaomi_redmi-router-ax6000-512rom netcore_n60-pro-512rom ruijie_rg-x60-pro-512rom; do
+            cp -f "$B"/*"$d"*squashfs-sysupgrade* out/ 2>/dev/null || true
+            cp -f "$B"/*"$d"*squashfs-factory* out/ 2>/dev/null || true
+            cp -f "$B"/*"$d"*initramfs* out/ 2>/dev/null || true
+            ls out/*"$d"*sysupgrade* >/dev/null 2>&1 || { echo "::error::$d 无 sysupgrade"; exit 1; }
+            echo "✔ $d 就绪"
+          done
+          cp -f "$B"/sha256sums "$B"/profiles.json out/ 2>/dev/null || true
+          if ls out/ | grep -E 'preloader|bl31-uboot|gpt\.bin'; then echo "::error::出现引导工件"; exit 1; fi
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: images-kwrt-mt7986-512m
+          path: out/
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: 发布 Release
+        if: ${{ github.event_name == 'schedule' || inputs.make_release != false }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -e
+          TAG="kwrt-mt7986-512m-$(TZ=Asia/Shanghai date +%Y%m%d)"
+          if gh release view "$TAG" >/dev/null 2>&1; then TAG="${TAG}-r${{ GITHUB_RUN_NUMBER }}"; fi
+          {{
+            echo "### Kwrt · AX6000 / N60 Pro / X60 Pro (512MB NAND)"
+            echo "- 主题：vantage（强制）｜iStore + 简体中文（市场中文包补齐 + luci.main.lang=zh-cn）"
+            echo "- ⚠️ 原厂 128M 机器须换 512MB 颗粒 + 大分区 U-Boot，否则 compatible 不匹配拒绝升级"
+            echo "### 文件列表"; ls out
+          }} > notes.md
+          gh release create "$TAG" out/* --title "Kwrt MT7986 512M ($(TZ=Asia/Shanghai date +%Y-%m-%d))" --notes-file notes.md
+          echo ">>> 已发布 $TAG"
