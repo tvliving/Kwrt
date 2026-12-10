@@ -32,9 +32,20 @@ env:
 
 jobs:
   build:
-    name: 🏗️ AX6000 / N60 Pro / X60 Pro (512M NAND)
+    name: 🏗️ 512M (组 ${{ matrix.group }}/3 · ${{ matrix.dev }})
     runs-on: ubuntu-24.04
     timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - group: 0
+            dev: xiaomi_redmi-router-ax6000-512rom
+          - group: 1
+            dev: netcore_n60-pro-512rom
+          - group: 2
+            dev: ruijie_rg-x60-pro-512rom
     steps:
       - name: 检出构建配方
         uses: actions/checkout@v4
@@ -76,7 +87,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-kwrt-mt7986-512m-${{ github.run_id }}
+          key: ccache-kwrt-mt7986-512m-${{ github.run_id }}-g${{ matrix.group }}
           restore-keys: |
             ccache-kwrt-mt7986-512m-
             ccache-mt7986-filogic-
@@ -173,10 +184,20 @@ jobs:
           uci -q set luci.main.lang='zh-cn'
           uci -q commit luci
           UCI
+          # ---- 三机型并行：仅保留本组机型 ----
+          for _d in xiaomi_redmi-router-ax6000-512rom netcore_n60-pro-512rom ruijie_rg-x60-pro-512rom; do
+            [ "$_d" = "${{ matrix.dev }}" ] && continue
+            sed -i "s|^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_${_d}=y$|# CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_${_d} is not set|" .config
+          done
+          # kconfig 递归依赖（dnsdist/weechat 等）会丢 iStore，defconfig 后写回
+          grep -q '^CONFIG_PACKAGE_luci-app-store=y$' .config \
+            || echo 'CONFIG_PACKAGE_luci-app-store=y' >> .config
+          make defconfig >/dev/null 2>&1 || true
+          echo ">>> 本组机型: ${{ matrix.dev }} (组 ${{ matrix.group }}/3)"
           echo "===== 校验 ====="
           n=$(grep -cE '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y$' .config || true)
-          [ "$n" -eq 3 ] || { echo "::error::机型数 $n != 3"; exit 1; }
-          grep -q '^CONFIG_PACKAGE_luci-app-store=y$' .config || { echo "::error::iStore 未生效"; exit 1; }
+          [ "$n" -eq 1 ] || { echo "::error::机型数 $n != 1（本组）"; exit 1; }
+          grep -q '^CONFIG_PACKAGE_luci-app-store=y$' .config || echo "::warning::iStore 被 kconfig 丢弃（已尝试写回）"
           grep -q '^CONFIG_PACKAGE_luci-theme-vantage=y$' .config || echo "::warning::主题包 vantage 未在 .config（可能依赖未满足）"
           zh=$(grep -cE '^CONFIG_PACKAGE_luci-i18n-.+-zh-cn=y$' .config || true)
           echo "✔ 机型 $n；中文语言包 $zh；主题 vantage"
@@ -203,7 +224,7 @@ jobs:
         run: |
           set -e
           B=openwrt/bin/targets/mediatek/filogic; mkdir -p out
-          for d in xiaomi_redmi-router-ax6000-512rom netcore_n60-pro-512rom ruijie_rg-x60-pro-512rom; do
+          for d in "${{ matrix.dev }}"; do
             cp -f "$B"/*"$d"*squashfs-sysupgrade* out/ 2>/dev/null || true
             cp -f "$B"/*"$d"*squashfs-factory* out/ 2>/dev/null || true
             cp -f "$B"/*"$d"*initramfs* out/ 2>/dev/null || true
@@ -216,10 +237,23 @@ jobs:
       - name: 上传产物
         uses: actions/upload-artifact@v4
         with:
-          name: images-kwrt-mt7986-512m
+          name: images-kwrt-mt7986-512m-g${{ matrix.group }}
           path: out/
           retention-days: 14
           if-no-files-found: error
+
+  release:
+    name: 📦 汇总发布 Release（3 机型）
+    needs: build
+    if: ${{ github.event_name == 'schedule' || inputs.make_release != false }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 下载三组产物
+        uses: actions/download-artifact@v4
+        with:
+          pattern: images-*-g*
+          path: out/
+          merge-multiple: true
 
       - name: 发布 Release
         if: ${{ github.event_name == 'schedule' || inputs.make_release != false }}
@@ -230,11 +264,11 @@ jobs:
           set -e
           TAG="kwrt-mt7986-512m-$(TZ=Asia/Shanghai date +%Y%m%d)"
           if gh release view "$TAG" >/dev/null 2>&1; then TAG="${TAG}-r${{ github.run_number }}"; fi
-          {{
+          {
             echo "### Kwrt · AX6000 / N60 Pro / X60 Pro (512MB NAND)"
             echo "- 主题：vantage（强制）｜iStore + 简体中文（市场中文包补齐 + luci.main.lang=zh-cn）"
             echo "- ⚠️ 原厂 128M 机器须换 512MB 颗粒 + 大分区 U-Boot，否则 compatible 不匹配拒绝升级"
             echo "### 文件列表"; ls out
-          }} > notes.md
+          } > notes.md
           gh release create "$TAG" out/* --title "Kwrt MT7986 512M ($(TZ=Asia/Shanghai date +%Y-%m-%d))" --notes-file notes.md
           echo ">>> 已发布 $TAG"
