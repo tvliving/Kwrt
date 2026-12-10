@@ -155,6 +155,11 @@ jobs:
           CONFIG_DEVEL=y
           CONFIG_CCACHE=y
           CONFIG_PACKAGE_kmod-mt7915e=y
+          # DEVICE_PACKAGES 显式选入（否则 apk add 报 no such package）
+          CONFIG_PACKAGE_kmod-leds-ws2812b=y
+          CONFIG_PACKAGE_kmod-usb3=y
+          CONFIG_PACKAGE_automount=y
+          CONFIG_PACKAGE_kmod-usb-ledtrig-usbport=y
           CONFIG_PACKAGE_kmod-mt7986-firmware=y
           CONFIG_PACKAGE_mt7986-wo-firmware=y
           CONFIG_PACKAGE_wpad-openssl=y
