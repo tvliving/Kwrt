@@ -193,6 +193,11 @@ jobs:
           grep -q '^CONFIG_PACKAGE_luci-app-store=y$' .config \
             || echo 'CONFIG_PACKAGE_luci-app-store=y' >> .config
           make defconfig >/dev/null 2>&1 || true
+          # 主题包同样会被 defconfig 丢弃，但 luci-light 显式依赖它；必须写回
+          THEME_NAME=$(cat "$GITHUB_WORKSPACE/.theme" 2>/dev/null || echo vantage)
+          grep -qE "^CONFIG_PACKAGE_luci-theme-${THEME_NAME}=y$" .config \
+            || echo "CONFIG_PACKAGE_luci-theme-${THEME_NAME}=y" >> .config
+          echo ">>> 已写回主题 ${THEME_NAME}（defconfig 之后）"
           echo ">>> 本组机型: ${{ matrix.dev }} (组 ${{ matrix.group }}/3)"
           echo "===== 校验 ====="
           n=$(grep -cE '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y$' .config || true)
