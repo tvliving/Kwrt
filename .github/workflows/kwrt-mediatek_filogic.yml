@@ -204,8 +204,10 @@ jobs:
           # .config 写 =y 也会被静默丢弃
           rm -f tmp/.packageinfo tmp/.config-package.in
           # ===== 机型分组：只保留本组机型，其余全部置 n =====
-          # 必须在 defconfig 之后做：defconfig 会按 target 重新展开 ALL_PROFILES，
-          # 提前改会被它覆盖回去。
+          # 必须先 defconfig 展开 ALL_PROFILES，.config 里才会出现全部 =y 机型；
+          # 否则分组脚本读到的 enabled=[] → keep=[]（2026-12-10 前实测 bug），
+          # 导致每组都编全量机型、分组形同虚设。defconfig 后再裁剪，再 defconfig 固化。
+          make defconfig
           python3 - "$GROUP" "$GROUPS" <<'PYEOF'
           import sys
           group, groups = int(sys.argv[1]), int(sys.argv[2])
@@ -290,6 +292,15 @@ jobs:
               || { echo "::error::仓库配置里的 ${sym} 未生效，开机将没有 WiFi"; exit 1; }
           done
           echo "✔ WiFi 配置跟随仓库，已校验: $wifi_syms"
+          # ===== 798x 无线固件硬断言（对齐 lede：构建绿 = 真有 WiFi）=====
+          # 上面「跟随仓库」只在配置写了符号时才校验；firmware 若没写就被跳过，
+          # 这正是「编译全绿刷机没无线」的盲区。这里强制要求 7981/7986 固件必进 .config。
+          required_wifi="CONFIG_PACKAGE_kmod-mt7915e CONFIG_PACKAGE_kmod-mt7981-firmware CONFIG_PACKAGE_mt7981-wo-firmware CONFIG_PACKAGE_kmod-mt7986-firmware CONFIG_PACKAGE_mt7986-wo-firmware CONFIG_PACKAGE_wifi-scripts CONFIG_PACKAGE_wireless-regdb CONFIG_PACKAGE_iwinfo CONFIG_PACKAGE_wpad-basic-mbedtls"
+          for sym in $required_wifi; do
+            grep -qE "^${sym}=y$" .config \
+              || { echo "::error::798x WiFi 必需包 ${sym} 未进 .config，刷机后网络里将没有无线"; exit 1; }
+          done
+          echo "✔ 798x 无线固件硬断言通过: $required_wifi"
           # 简体中文语言包：全量枚举选入（kconfig 只保留对应 app 已选中的那些）
           awk '/^config PACKAGE_luci-i18n-.+-zh-cn$/{print $2"=y"}' tmp/.config-package.in >> .config
           echo "CONFIG_PACKAGE_luci-i18n-base-zh-cn=y" >> .config
@@ -406,6 +417,41 @@ jobs:
           df -hT
           echo "===== ccache 统计（缓存目录 openwrt/.ccache）====="
           CCACHE_DIR="$PWD/.ccache" ccache -s 2>&1 | head -20 || true
+
+      - name: 验证无线固件真的进了 rootfs（WiFi 100% 硬校验）
+        run: |
+          cd openwrt
+          # 配置层 =y 只是必要条件；这里直接查编译产出的 rootfs 里有没有固件二进制，
+          # 才能真正保证「刷机后网络里有无线」。缺任一文件立即失败，杜绝假绿。
+          root=$(echo staging_dir/target-*/root-*/lib/firmware/mediatek 2>/dev/null | head -1)
+          echo "固件目录: $root"
+          [ -n "$root" ] && [ -d "$root" ] \
+            || { echo "::error::找不到 rootfs 的 mediatek 固件目录，WiFi 校验中止"; exit 1; }
+          echo "---- rootfs 内 mediatek 固件清单 ----"
+          ls -1 "$root" | sort
+          missing=0
+          # 校验：每个镜像至少要有一套完整的 wa/wm/rom_patch（7981 或 7986）
+          for chip in 7981 7986; do
+            n=0
+            for part in wa wm rom_patch; do
+              [ -f "$root/mt${chip}_${part}.bin" ] && n=$((n+1))
+            done
+            if [ "$n" -gt 0 ] && [ "$n" -lt 3 ]; then
+              echo "::error::MT${chip} 固件不完整（wa/wm/rom_patch 只找到 $n/3）"; missing=1
+            fi
+          done
+          has7981=0; has7986=0
+          [ -f "$root/mt7981_wa.bin" ] && has7981=1
+          [ -f "$root/mt7986_wa.bin" ] && has7986=1
+          if [ "$has7981" -eq 0 ] && [ "$has7986" -eq 0 ]; then
+            echo "::error::rootfs 里既没有 mt7981 也没有 mt7986 固件，刷机后必定没有 WiFi"; missing=1
+          fi
+          # offload(wo) 固件：至少有一个 mt798*_wo*.bin 才证明硬件 offload 可用
+          # （实际文件名：mt7981_wo.bin / mt7986_wo_0.bin / mt7986_wo_1.bin）
+          wo=$(find "$root" -maxdepth 1 -name 'mt798*_wo*.bin' 2>/dev/null | head -1)
+          [ -n "$wo" ] || echo "::warning::未找到 wo offload 固件（基础 WiFi 仍可用，硬件 offload 不可用）"
+          [ "$missing" -eq 0 ] || exit 1
+          echo "✔ 无线固件已真实落入 rootfs，构建绿 = 真有 WiFi"
 
       - name: 上传编译日志（失败时）
         if: failure()
