@@ -258,6 +258,8 @@ jobs:
         # vendor 进去的包不在 feeds 索引里，必须强制重扫元数据，
         # 否则 quickstart/iStore 被静默丢弃（tmp/.config-package.in 缺符号）
         rm -f tmp/.packageinfo tmp/.config-package.in
+        # 启用 ccache 编译缓存
+        grep -qxF "CONFIG_CCACHE=y" .config || echo "CONFIG_CCACHE=y" >> .config
         make defconfig
         # WiFi 校验：包名来自仓库配置，不在 workflow 写死；defconfig 后逐项确认 =y，
         # 避免「构建全绿但刷机没无线」。
@@ -273,7 +275,7 @@ jobs:
     - name: Cache
       uses: stupidloud/cachewrtbuild@main
       with:
-        ccache: 'false'
+        ccache: 'true'
         mixkey: ${{ matrix.target }}
         clean: ${{ contains(github.event.action, 'nocache') }}
         prefix: ${{ github.workspace }}/openwrt
