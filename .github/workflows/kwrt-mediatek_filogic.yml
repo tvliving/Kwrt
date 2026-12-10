@@ -312,8 +312,16 @@ jobs:
           echo "CONFIG_PACKAGE_taskd=y" >> .config
           echo "CONFIG_PACKAGE_luci-lua-runtime=y" >> .config
           make defconfig
-          grep -qE '^CONFIG_PACKAGE_luci-i18n-base-zh-cn=y$' .config \
-            || { echo "::error::简体中文语言包未生效"; exit 1; }
+          # Kwrt 的 istore-zh.sh 故意禁用了独立 luci-i18n-* 包（把 zh-cn 词条内嵌进 LuCI 本体），
+          # 因此 CONFIG_PACKAGE_luci-i18n-base-zh-cn 根本不存在、写 =y 会被 defconfig 丢弃，
+          # 用它做校验必然失败（2026-12-10 实测，与成功 run 47262969625 的差异）。
+          # 强制中文的真正机制是 step186 的 istore-zh.sh（带 || exit 1）+ zzz-zh-cn uci-defaults，
+          # 这里改为校验真正落地的中文配置文件，既保留「强制中文」校验意图又不与项目设计冲突。
+          test -f files/etc/uci-defaults/zzz-zh-cn \
+            || { echo "::error::zzz-zh-cn 缺失，强制中文未生效"; exit 1; }
+          grep -q "luci.main.lang='zh-cn'" files/etc/uci-defaults/zzz-zh-cn \
+            || { echo "::error::zzz-zh-cn 未固定 zh-cn"; exit 1; }
+          echo "✔ 强制中文已校验: zzz-zh-cn uci-defaults 存在且锁定 zh-cn"
 
           echo "===== 启用的机型数（$TGT/$SUB） ====="
           # 25.12 两种机型行格式并存：CONFIG_TARGET_<t>_<s>_DEVICE_x / CONFIG_TARGET_DEVICE_<t>_<s>_DEVICE_x
