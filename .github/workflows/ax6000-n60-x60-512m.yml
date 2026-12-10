@@ -164,7 +164,7 @@ jobs:
           # 补齐所有可用的 luci-i18n-*-zh-cn（市场中文语言包）
           rm -f tmp/.packageinfo tmp/.config-package.in
           make defconfig >/dev/null
-          awk '/^config PACKAGE_luci-i18n-.+-zh-cn$/.{print "CONFIG_"$2"=y"}' tmp/.config-package.in >> .config
+          awk '/^config PACKAGE_luci-i18n-.+-zh-cn$/{print "CONFIG_"$2"=y"}' tmp/.config-package.in >> .config
           echo "CONFIG_CCACHE=y" >> .config
           make defconfig >/dev/null
           # 强制中文显示（uci-defaults）
