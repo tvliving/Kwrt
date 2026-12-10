@@ -188,6 +188,26 @@ def find_ubi_reg(t, dev):
     return old_full, new_full, start, size
 
 
+def resolve_dts_text(t, dev):
+    """若源 dts 自身没有 label="ubi"（分区在 include 的 dtsi 里，如 imm25 X60 Pro），
+    就把含 ubi 的那个 dtsi 全文内联进来，得到自包含文本供派生。"""
+    if re.search(r'label\s*=\s*"ubi"\s*;', t):
+        return t
+    for inc in re.findall(r'#include\s+"([^"]+\.dtsi)"', t):
+        p = os.path.join(DTS, inc)
+        if not os.path.isfile(p):
+            continue
+        it = load(p)
+        if re.search(r'label\s*=\s*"ubi"\s*;', it):
+            # 用 dtsi 全文替换这条 include 行，避免重复定义其它节点：
+            # 仅内联 ubi 所属的分区表段落（&spi0 { ... fixed-partitions ... }）
+            t = re.sub(r'#include\s+"' + re.escape(inc) + r'"',
+                       '/* inlined from %s for 512rom */\n%s' % (inc, it), t, count=1)
+            print('· %s 分区来自 %s，已内联' % (dev, inc))
+            return t
+    return t
+
+
 def derive_dts():
     for dev, sname, dname, omodel, nmodel, ocomp, ncomp in DEVS:
         src, dst = os.path.join(DTS, sname), os.path.join(DTS, dname)
@@ -196,6 +216,7 @@ def derive_dts():
         if ncomp in t and '512MB NAND' in t:
             print('· dts %s 已派生，跳过' % dname)
             continue
+        t = resolve_dts_text(t, dev)
         assert t.count(omodel) == 1, '%s 的 model 锚点异常（%d 处）' % (dev, t.count(omodel))
         assert t.count(ocomp) == 1, '%s 的 compatible 锚点异常（%d 处）' % (dev, t.count(ocomp))
         old_reg, new_reg, start, size = find_ubi_reg(t, dev)
