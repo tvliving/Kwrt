@@ -229,7 +229,7 @@ jobs:
         run: |
           set -e
           TAG="kwrt-mt7986-512m-$(TZ=Asia/Shanghai date +%Y%m%d)"
-          if gh release view "$TAG" >/dev/null 2>&1; then TAG="${TAG}-r${{ GITHUB_RUN_NUMBER }}"; fi
+          if gh release view "$TAG" >/dev/null 2>&1; then TAG="${TAG}-r${{ github.run_number }}"; fi
           {{
             echo "### Kwrt · AX6000 / N60 Pro / X60 Pro (512MB NAND)"
             echo "- 主题：vantage（强制）｜iStore + 简体中文（市场中文包补齐 + luci.main.lang=zh-cn）"
