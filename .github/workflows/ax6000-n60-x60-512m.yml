@@ -19,7 +19,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: ${github.workflow}-${github.ref}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -75,7 +75,7 @@ jobs:
       - name: 恢复 ccache
         uses: actions/cache@v4
         with:
-          path: ${ env.CCACHE_DIR }
+          path: ${{ env.CCACHE_DIR }}
           key: ccache-kwrt-mt7986-512m-${{ github.run_id }}
           restore-keys: |
             ccache-kwrt-mt7986-512m-
