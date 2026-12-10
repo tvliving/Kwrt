@@ -10,6 +10,13 @@ on:
         required: false
         default: 'all'
 
+env:
+  TZ: Asia/Shanghai
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 5G
+  CCACHE_COMPRESS: "true"
+  CCACHE_NOHASHDIR: "true"
+
 permissions:
   contents: write
 
@@ -73,6 +80,16 @@ jobs:
           [ -d .owrt-src ] || { echo "::error::上游源码克隆失败"; exit 1; }
           mv .owrt-src openwrt
           echo "已克隆上游 https://github.com/openwrt/openwrt"
+
+      - name: 恢复 ccache 缓存
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-mt798x-${{ matrix.slug }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-mt798x-${{ matrix.slug }}-
+            ccache-mt798x-
+          save-always: true
 
       - name: 注入设备包
         if: steps.pick.outputs.selected != 'false'
@@ -189,6 +206,9 @@ jobs:
               || { echo "::error::仓库配置里的 ${sym} 未生效，开机将没有 WiFi"; exit 1; }
           done
           echo "✔ WiFi 配置跟随仓库，已校验: $wifi_syms"
+          # 启用 ccache 编译缓存
+          grep -qxF "CONFIG_CCACHE=y" .config || echo "CONFIG_CCACHE=y" >> .config
+          make defconfig >/dev/null
           echo "---- 机型 ----"
           grep -E '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y$' .config || {
             echo "::error::机型未生效，检查 filogic.mk 是否含对应 Device 定义"; exit 1; }
@@ -213,6 +233,9 @@ jobs:
         run: |
           cd openwrt
           set -o pipefail
+          export CCACHE_DIR CCACHE_MAXSIZE CCACHE_COMPRESS CCACHE_NOHASHDIR
+          mkdir -p "$CCACHE_DIR"
+          ccache -z 2>/dev/null || true
           if make -j"$(( $(nproc) + 1 ))" 2>&1 | tee build.log; then
             echo "编译成功"
           else
