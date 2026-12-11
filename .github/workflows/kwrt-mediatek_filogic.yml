@@ -368,6 +368,11 @@ jobs:
           PARTIAL=0
           for attempt in 1 2 3; do
             echo "===== world 第 $attempt 轮 ====="
+            # [ensure-luci-global] Web 后台核心包兜底（末次 defconfig 后强制写回，修复编译绿但无 LuCI）
+            _elu() { k="CONFIG_PACKAGE_$1"; grep -qE "^${k}=y$" .config && return 0; if grep -qE "^# ${k} is not set$" .config; then sed -i "s|^# ${k} is not set$|${k}=y|" .config; else echo "${k}=y" >> .config; fi; }
+            if grep -qE '^CONFIG_PACKAGE_luci-nginx=y$' .config; then _elu luci-nginx; else for s in luci-base luci-compat luci-mod-admin-full uhttpd uhttpd-mod-ubus luci-theme-bootstrap luci-theme-vantage luci-theme-argon; do grep -qE "^(CONFIG_PACKAGE_${s}=y|# CONFIG_PACKAGE_${s} is not set)$" .config && _elu "$s"; done; fi
+            if grep -qE '^(CONFIG_PACKAGE_luci=y|# CONFIG_PACKAGE_luci is not set)$' .config; then _elu luci; grep -qE '^CONFIG_PACKAGE_luci=y$' .config || { echo "::error::[ensure-luci] luci 未生效，刷机后无 Web 后台"; exit 1; }; fi
+            echo "[ok] Web 后台核心包已兜底校验"
             if make -j"$(( $(nproc) + 1 ))" 2>&1 | tee -a build.log; then ok=1; break; fi
             echo "::warning::第 $attempt 轮并行编译失败，取错误日志"
             grep -nE 'Error [0-9]+|error:|No rule to make target|failed to build' build.log | tail -40 || true
