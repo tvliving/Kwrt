@@ -248,6 +248,10 @@ jobs:
           # 严格校验直接依赖的关键符号，必须无条件保住
           for s in luci-app-store luci-i18n-base-zh-cn kmod-mt7915e \
                    luci-app-quickstart quickstart; do force_on "$s"; done
+          # Web 后台核心包兜底：kiddin9 Kconfig 递归环会在末次 defconfig 把
+          # luci/uhttpd 压成 n，导致编译全绿但刷机没有 LuCI（多机型通病）
+          test -f devices/common/ensure-luci.sh || { echo "::error::缺 ensure-luci.sh"; exit 1; }
+          bash devices/common/ensure-luci.sh
           # 语言包数量校验（>=5）：从元数据枚举，能补尽补
           for idx in $(grep -nE "^config PACKAGE_luci-i18n-.+-zh-cn$" tmp/.config-package.in | cut -d: -f1); do
             sym=$(sed -n "${idx}p" tmp/.config-package.in | awk "{print \$2}")
