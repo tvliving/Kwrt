@@ -305,8 +305,14 @@ jobs:
             || { echo "::error::quickstart 后端未选入（首页仪表盘 XHR 会失败）"; exit 1; }
           echo "[ok] quickstart 仪表盘首页已选入"
           n=$(grep -cE '^CONFIG_PACKAGE_luci-i18n-.+-zh-cn=y$' .config || true)
-          [ "$n" -ge 5 ] || { echo "::error::简体中文语言包数量异常：$n"; exit 1; }
-          echo "✔ iStore / luci-theme-vantage 已选入，简体中文语言包 $n 个"
+          # 词条内嵌场景下 defconfig 会压掉所有独立语言包（n=0），此时上面双路径分支
+          # 已校验 luci.mk 内嵌 + luci-base，不再按独立包数量判定，避免误报。
+          if grep -qE '^[[:space:]]*config PACKAGE_luci-i18n-base-zh-cn$' tmp/.config-package.in 2>/dev/null; then
+            [ "$n" -ge 5 ] || { echo "::error::简体中文语言包数量异常：$n"; exit 1; }
+            echo "✔ iStore / luci-theme-vantage 已选入，简体中文语言包 $n 个"
+          else
+            echo "✔ iStore / luci-theme-vantage 已选入，简体中文词条已内嵌（独立语言包按设计禁用，n=$n）"
+          fi
 
           echo "===== 启用的机型 ====="
           grep -E '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y$' .config
