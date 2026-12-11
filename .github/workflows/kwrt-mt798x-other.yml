@@ -280,8 +280,21 @@ jobs:
 
 
 
-          grep -qE '^CONFIG_PACKAGE_luci-i18n-base-zh-cn=y$' .config \
-            || { echo "::error::简体中文语言包未生效"; exit 1; }
+          # 中文：luci_mk.patch 已把 zh-cn 词条内嵌进各 LuCI 包，并注释掉 LuciTranslation
+          # 生成独立语言包，所以 kconfig 里可能根本没有 PACKAGE_luci-i18n-base-zh-cn，
+          # .config 写 =y 会被静默丢弃——旧的硬校验在这种情形下必然失败。
+          if grep -qE '^[[:space:]]*config PACKAGE_luci-i18n-base-zh-cn$' tmp/.config-package.in 2>/dev/null; then
+            # 独立语言包仍存在（补丁没覆盖到）：沿用严格校验
+            grep -qE '^CONFIG_PACKAGE_luci-i18n-base-zh-cn=y$' .config \
+              || { echo "::error::简体中文语言包未生效"; exit 1; }
+          else
+            # 已内嵌：校验补丁确实应用了，否则界面会保持英文
+            grep -q 'luci-i18n-$(LUCI_BASENAME)-zh-cn' feeds/luci/luci.mk \
+              || { echo "::error::luci.mk 中文内嵌补丁未生效（luci_mk.patch 未应用），界面将保持英文"; exit 1; }
+            grep -qE '^CONFIG_PACKAGE_luci-base=y$' .config \
+              || { echo "::error::luci-base 未选中，中文界面不可能生效"; exit 1; }
+            echo "✔ 中文：luci.mk 已内嵌 zh-cn 词条（独立语言包按设计禁用）"
+          fi
 
           # iStore / 中文语言包断言：这两个包都曾因 kconfig 依赖不满足被静默剔除，
           # 构建全绿但产物里没有，必须在这里卡住

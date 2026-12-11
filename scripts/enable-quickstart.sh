@@ -43,16 +43,18 @@ fi
 echo "== QS 3/6 修 controller：补 title/order，去掉 pgrep 失败跳概览 =="
 CTRL=package/luci-app-quickstart/luasrc/controller/quickstart.lua
 python3 - "$CTRL" <<'PYEOF'
-import io,sys
+import io,re,sys
 p=sys.argv[1]
 s=io.open(p,encoding='utf-8').read()
 s=s.replace('if luci.sys.call("pgrep quickstart >/dev/null") == 0 then','if true then',1)
-s=s.replace('entry({"admin", "quickstart"}, template("quickstart/home")).leaf = true',
-            'entry({"admin", "quickstart"}, template("quickstart/home"), _("首页"), 1).leaf = true',1)
+new='entry({"admin", "quickstart"}, template("quickstart/home"), _("首页"), 1).leaf = true'
+# 上游标题会变（无 title -> Home -> QuickStart），不能再用整串精确匹配，
+# 按结构匹配整条 entry，任意标题文案都能改写成「首页」并带上 order=1
+s,n=re.subn(r'entry\(\{"admin", "quickstart"\}, template\("quickstart/home"\)[^\n]*?\)\.leaf = true', new, s)
 s=s.replace('luci.http.redirect(luci.dispatcher.build_url("admin", "status"))',
             'luci.template.render("quickstart/home")',1)
 io.open(p,'w',encoding='utf-8',newline='\n').write(s)
-print('[ok] controller 首页 entry 已改')
+print('[ok] controller 首页 entry 已改（匹配 %d 处）' % n)
 PYEOF
 grep -q 'template("quickstart/home"), _("首页"), 1' "$CTRL" \
   || { echo "::error::controller 首页 entry 未生效"; exit 1; }
