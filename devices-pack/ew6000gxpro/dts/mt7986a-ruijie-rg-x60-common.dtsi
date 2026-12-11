@@ -36,7 +36,8 @@
 		button-1 {
 			label = "mesh";
 			gpios = <&pio 15 GPIO_ACTIVE_LOW>;
-			linux,code = <BTN_MISC>;
+			linux,code = <BTN_9>;
+			linux,input-type = <EV_SW>;
 		};
 	};
 
