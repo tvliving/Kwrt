@@ -1,0 +1,247 @@
+name: Qihoo T5G/T6M (argon) · Kwrt-25.12
+
+# Qihoo T5G / T6M（MT7621, 128MB NAND）· 由 immortalwrt PR#2436 移植到 25.12
+# 仅 argon 主题（不装 iStore / 中文包 / wifi-boost 等其它定制）
+# 定时：每月 1、16 号各构建一次（半个月）
+on:
+  schedule:
+    - cron: '17 2 1,16 * *'   # UTC 02:17 = 北京 10:17
+  workflow_dispatch:
+    inputs:
+      make_release:
+        description: '编译完成后发布 Release'
+        type: boolean
+        default: true
+permissions:
+  contents: write
+concurrency:
+  group: qihoo-t5g-t6m-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Shanghai
+  SRC: openwrt
+  TAG_PREFIX: qihoo-t5g-t6m-25.12
+
+jobs:
+  build:
+    name: 🏗️ Qihoo T5G / T6M (argon only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Checkout 配方/源码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 克隆 25.12 源码（干净树 + argon feeds）
+        run: |
+          for i in 1 2 3; do
+            git clone --depth 1 -b openwrt-25.12 https://github.com/immortalwrt/immortalwrt openwrt && break
+            echo "clone retry $i"; rm -rf openwrt; sleep 10
+          done
+          [ -d openwrt/.git ] || { echo '::error::clone failed'; exit 1; }
+
+      - name: 释放磁盘空间并加大 swap
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache /usr/local/share/boost \
+                      /usr/local/lib/node_modules /usr/lib/jvm \
+                      /usr/share/swift /usr/share/miniconda /usr/share/rust \
+                      /usr/share/kotlinc /usr/share/gradle-* /opt/az \
+                      /opt/microsoft /usr/local/aws-cli /usr/local/.ghcup \
+                      /etc/mysql /etc/php /usr/local/go /opt/pipx 2>/dev/null || true
+          sudo systemctl stop docker docker.socket containerd 2>/dev/null || true
+          sudo rm -rf /var/lib/docker /var/lib/containerd 2>/dev/null || true
+          sudo apt-get clean 2>/dev/null || true
+          sudo swapoff -a 2>/dev/null || true
+          sudo rm -f /swapfile /mnt/swapfile 2>/dev/null || true
+          if sudo fallocate -l 4G /swapfile 2>/dev/null; then
+            sudo chmod 600 /swapfile
+            sudo mkswap /swapfile >/dev/null 2>&1 && sudo swapon /swapfile && echo '>>> swap 4G on'
+          fi
+          df -h / | tail -1
+
+      - name: 安装编译依赖
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo -E apt-get update -qq -o Acquire::Retries=3 || sudo -E apt-get update -qq
+          for i in 1 2 3; do
+            if timeout 1500 sudo -E apt-get install -y --no-install-recommends \
+              ack antlr3 asciidoc autoconf automake autopoint binutils bison \
+              build-essential bzip2 ccache clang cmake cpio curl \
+              device-tree-compiler flex gawk gcc-multilib g++-multilib \
+              genisoimage gettext git gperf haveged help2man intltool \
+              libc6-dev-i386 libelf-dev libfuse-dev libglib2.0-dev \
+              libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev \
+              libncurses5-dev libncursesw5-dev libpython3-dev libreadline-dev \
+              libssl-dev libtool libxslt1-dev lld llvm lrzsz msmtp ninja-build \
+              p7zip p7zip-full patch pkgconf python3 python3-pyelftools \
+              python3-setuptools qemu-utils rsync scons squashfs-tools \
+              subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto \
+              xxd zlib1g-dev; then echo '>>> deps ok'; break; fi
+            echo ">>> deps retry $i"; sleep 30
+          done
+
+      - name: 更新并安装 feeds（含 argon 主题）
+        run: |
+          cd "$SRC"
+          for i in 1 2 3; do
+            if ./scripts/feeds update -a && ./scripts/feeds install -a; then echo '>>> feeds ok'; break; fi
+            echo ">>> feeds retry $i"; rm -rf feeds; sleep 15
+            [ "$i" = 3 ] && exit 1
+          done
+          # 兜底：若 feeds 里没有 argon，从 immortalwrt/luci 注入本地 argon feed
+          if [ ! -d feeds/luci/themes/luci-theme-argon ] && [ ! -d package/feeds/luci/luci-theme-argon ]; then
+            echo '>>> feeds 无 argon，注入本地 argon feed'
+            ARGON_LOCAL="$GITHUB_WORKSPACE/argon-feed"
+            rm -rf "$ARGON_LOCAL" /tmp/imm-argon; mkdir -p "$ARGON_LOCAL"
+            git clone -q --depth 1 -b openwrt-25.12 https://github.com/immortalwrt/luci.git /tmp/imm-argon || exit 1
+            cp -a /tmp/imm-argon/themes/luci-theme-argon "$ARGON_LOCAL/"
+            sed -i 's|^include ../../luci.mk$|include $(TOPDIR)/feeds/luci/luci.mk|' \
+              "$ARGON_LOCAL/luci-theme-argon/Makefile"
+            echo "src-link argon $ARGON_LOCAL" >> feeds.conf.default
+            ./scripts/feeds update -a && ./scripts/feeds install -a
+          fi
+          [ -d feeds/luci/themes/luci-theme-argon ] || [ -d package/feeds/luci/luci-theme-argon ] \
+            || { echo '::error::argon 主题不可用'; exit 1; }
+
+      - name: 注入 Qihoo T5G / T6M 机型支持（PR#2436 移植）
+        run: |
+          cd "$SRC"
+          python3 - <<'PYEOF'
+          import base64, os
+          # DTS（已适配 25.12：去 nmbm、修 T5G ubi 越界）
+          dts = {
+            'mt7621_qihoo_t5g.dts': 'Ly8gU1BEWC1MaWNlbnNlLUlkZW50aWZpZXI6IEdQTC0yLjAtb3ItbGF0ZXIgT1IgTUlUCgojaW5jbHVkZSAibXQ3NjIxLmR0c2kiCgojaW5jbHVkZSA8ZHQtYmluZGluZ3MvZ3Bpby9ncGlvLmg+CiNpbmNsdWRlIDxkdC1iaW5kaW5ncy9pbnB1dC9pbnB1dC5oPgojaW5jbHVkZSA8ZHQtYmluZGluZ3MvbGVkcy9jb21tb24uaD4KCi8gewoJY29tcGF0aWJsZSA9ICJxaWhvbyx0NWciLCAibWVkaWF0ZWssbXQ3NjIxLXNvYyI7Cgltb2RlbCA9ICJRaWhvbyB0NWciOwoKCWFsaWFzZXMgewoJCWxhYmVsLW1hYy1kZXZpY2UgPSAmZ21hYzA7CgoJCWxlZC1ib290ID0gJmxlZF9wb3dlcl9ncmVlbjsKCQlsZWQtZmFpbHNhZmUgPSAmbGVkX3Bvd2VyX2dyZWVuOwoJCWxlZC1ydW5uaW5nID0gJmxlZF9wb3dlcl9ncmVlbjsKCQlsZWQtdXBncmFkZSA9ICZsZWRfcG93ZXJfZ3JlZW47Cgl9OwoKCWNob3NlbiB7CgkJYm9vdGFyZ3MgPSAiY29uc29sZT10dHlTMCwxMTUyMDAiOwoJfTsKCglrZXlzIHsKCQljb21wYXRpYmxlID0gImdwaW8ta2V5cyI7CgoJCWtleS0wIHsKCQkJbGFiZWwgPSAicmVzZXQiOwoJCQlncGlvcyA9IDwmZ3BpbyAxOCBHUElPX0FDVElWRV9MT1c+OwoJCQlsaW51eCxjb2RlID0gPEtFWV9SRVNUQVJUPjsKCQl9OwoKCQl3cHMgewoJCQlsYWJlbCA9ICJ3cHMiOwoJCQlncGlvcyA9IDwmZ3BpbyA2IEdQSU9fQUNUSVZFX0xPVz47CgkJCWxpbnV4LGNvZGUgPSA8S0VZX1dQU19CVVRUT04+OwoJCX07Cgl9OwoKCWxlZHMgewoJCWNvbXBhdGlibGUgPSAiZ3Bpby1sZWRzIjsKCgkJbGVkLTAgewoJCQljb2xvciA9IDxMRURfQ09MT1JfSURfR1JFRU4+OwoJCQlmdW5jdGlvbiA9IExFRF9GVU5DVElPTl9XQU47CgkJCWdwaW9zID0gPCZncGlvIDEzIEdQSU9fQUNUSVZFX0xPVz47CgkJfTsKCgkJbGVkX3Bvd2VyX2dyZWVuOiBsZWQtNSB7CgkJCWNvbG9yID0gPExFRF9DT0xPUl9JRF9HUkVFTj47CgkJCWZ1bmN0aW9uID0gTEVEX0ZVTkNUSU9OX1BPV0VSOwoJCQlncGlvcyA9IDwmZ3BpbyAxNSBHUElPX0FDVElWRV9MT1c+OwoJCX07Cgl9Owp9OwoKCiZuYW5kIHsKCXN0YXR1cyA9ICJva2F5IjsKCglwYXJ0aXRpb25zIHsKCQljb21wYXRpYmxlID0gImZpeGVkLXBhcnRpdGlvbnMiOwoJCSNhZGRyZXNzLWNlbGxzID0gPDE+OwoJCSNzaXplLWNlbGxzID0gPDE+OwoKCQlwYXJ0aXRpb25AMCB7CgkJCWxhYmVsID0gInUtYm9vdCI7CgkJCXJlZyA9IDwweDAgMHg4MDAwMD47CgkJfTsKCQlwYXJ0aXRpb25AODAwMDAgewoJCQlsYWJlbCA9ICJ1LWJvb3QtZW52IjsKCQkJcmVnID0gPDB4ODAwMDAgMHg4MDAwMD47CgkJfTsKCQlmYWN0b3J5OnBhcnRpdGlvbkAxMDAwMDAgewoJCQlsYWJlbCA9ICJmYWN0b3J5IjsKCQkJcmVnID0gPDB4MTAwMDAwIDB4NDAwMDA+OwoJCQludm1lbS1sYXlvdXQgewoJCQkJY29tcGF0aWJsZSA9ICJmaXhlZC1sYXlvdXQiOwoJCQkJI2FkZHJlc3MtY2VsbHMgPSA8MT47CgkJCQkjc2l6ZS1jZWxscyA9IDwxPjsKCgkJCQllZXByb21fZmFjdG9yeV8wOiBlZXByb21AMCB7CgkJCQkJcmVnID0gPDB4MCAweGUwMD47CgkJCQl9OwoKCQkJCW1hY2FkZHJfZmFjdG9yeV8zZmZmNDogbWFjYWRkckAzZmZmNCB7CgkJCQkJcmVnID0gPDB4NCAweDY+OwoJCQkJfTsKCgkJCQltYWNhZGRyX2ZhY3RvcnlfM2ZmZmE6IG1hY2FkZHJAM2ZmZmEgewoJCQkJCXJlZyA9IDwweGEgMHg2PjsKCQkJCX07CgkJCX07CgoJCX07CgoKCQlwYXJ0aXRpb25AMTQwMDAwIHsKCQkJbGFiZWwgPSAiZmlybXdhcmUiOwoJCQlyZWcgPSA8MHgxNDAwMDAgMHgyMDAwMDAwPjsKCgkJCWNvbXBhdGlibGUgPSAiZml4ZWQtcGFydGl0aW9ucyI7CgkJCSNhZGRyZXNzLWNlbGxzID0gPDE+OwoJCQkjc2l6ZS1jZWxscyA9IDwxPjsKCgkJCXBhcnRpdGlvbkAwIHsKCQkJCWxhYmVsID0gImtlcm5lbCI7CgkJCQlyZWcgPSA8MHgwIDB4NDAwMDAwPjsKCQkJfTsKCgkJCXBhcnRpdGlvbkA0MDAwMDAgewoJCQkJbGFiZWwgPSAidWJpIjsKCQkJCXJlZyA9IDwweDQwMDAwMCAweDFDMDAwMDA+OwoJCQl9OwoJCX07Cgl9Owp9OwoKJnBjaWUgewoJc3RhdHVzID0gIm9rYXkiOwp9OwoKJnBjaWUxIHsKCXdpZmlAMCwwIHsKCQljb21wYXRpYmxlID0gIm1lZGlhdGVrLG10NzYiOwoJCXJlZyA9IDwweDAwMDAgMCAwIDAgMD47CgoJCW1lZGlhdGVrLGRpc2FibGUtcmFkYXItYmFja2dyb3VuZDsKCgkJbnZtZW0tY2VsbHMgPSA8JmVlcHJvbV9mYWN0b3J5XzA+OwoJCW52bWVtLWNlbGwtbmFtZXMgPSAiZWVwcm9tIjsKCX07Cn07Cgomc3RhdGVfZGVmYXVsdCB7CglncGlvIHsKCQlncm91cHMgPSAiaTJjIiwgImp0YWciLCAid2R0IjsKCQlmdW5jdGlvbiA9ICJncGlvIjsKCX07Cn07Cgomc3dpdGNoMCB7Cglwb3J0cyB7CgkJcG9ydEAwIHsKCQkJc3RhdHVzID0gIm9rYXkiOwoJCQlsYWJlbCA9ICJsYW4wIjsKCQl9OwoJCXBvcnRAMSB7CgkJCXN0YXR1cyA9ICJva2F5IjsKCQkJbGFiZWwgPSAibGFuMSI7CgkJfTsKCgkJcG9ydEAyIHsKCQkJc3RhdHVzID0gIm9rYXkiOwoJCQlsYWJlbCA9ICJ3YW4iOwoJCX07Cgl9Owp9Owo=',
+            'mt7621_qihoo_t6m.dts': 'Ly8gU1BEWC1MaWNlbnNlLUlkZW50aWZpZXI6IEdQTC0yLjAtb3ItbGF0ZXIgT1IgTUlUCgojaW5jbHVkZSAibXQ3NjIxLmR0c2kiCgojaW5jbHVkZSA8ZHQtYmluZGluZ3MvZ3Bpby9ncGlvLmg+CiNpbmNsdWRlIDxkdC1iaW5kaW5ncy9pbnB1dC9pbnB1dC5oPgojaW5jbHVkZSA8ZHQtYmluZGluZ3MvbGVkcy9jb21tb24uaD4KCi8gewoJY29tcGF0aWJsZSA9ICJxaWhvbyx0Nm0iLCAibWVkaWF0ZWssbXQ3NjIxLXNvYyI7Cgltb2RlbCA9ICJxaWhvbyB0Nm0iOwoKCWFsaWFzZXMgewoJCWxhYmVsLW1hYy1kZXZpY2UgPSAmZ21hYzA7CgoJCWxlZC1ib290ID0gJmxlZF9wb3dlcl9ncmVlbjsKCQlsZWQtZmFpbHNhZmUgPSAmbGVkX3Bvd2VyX2dyZWVuOwoJCWxlZC1ydW5uaW5nID0gJmxlZF9wb3dlcl9ncmVlbjsKCQlsZWQtdXBncmFkZSA9ICZsZWRfcG93ZXJfZ3JlZW47Cgl9OwoKCWNob3NlbiB7CgkJYm9vdGFyZ3MgPSAiY29uc29sZT10dHlTMCwxMTUyMDAiOwoJfTsKCglrZXlzIHsKCQljb21wYXRpYmxlID0gImdwaW8ta2V5cyI7CgoJCXJlc2V0IHsKCQkJbGFiZWwgPSAicmVzZXQiOwoJCQlncGlvcyA9IDwmZ3BpbyA3IEdQSU9fQUNUSVZFX0xPVz47CgkJCWxpbnV4LGNvZGUgPSA8S0VZX1JFU1RBUlQ+OwoJCX07CgoJCXdwcyB7CgkJCWxhYmVsID0gIndwcyI7CgkJCWdwaW9zID0gPCZncGlvIDYgR1BJT19BQ1RJVkVfTE9XPjsKCQkJbGludXgsY29kZSA9IDxLRVlfV1BTX0JVVFRPTj47CgkJfTsKCX07CgoJbGVkcyB7CgkJY29tcGF0aWJsZSA9ICJncGlvLWxlZHMiOwoKCQlsZWQtMCB7CgkJCWNvbG9yID0gPExFRF9DT0xPUl9JRF9HUkVFTj47CgkJCWZ1bmN0aW9uID0gTEVEX0ZVTkNUSU9OX1dBTjsKCQkJZ3Bpb3MgPSA8JmdwaW8gMTMgR1BJT19BQ1RJVkVfTE9XPjsKCQl9OwoKCQlsZWRfcG93ZXJfZ3JlZW46IGxlZC01IHsKCQkJY29sb3IgPSA8TEVEX0NPTE9SX0lEX0dSRUVOPjsKCQkJZnVuY3Rpb24gPSBMRURfRlVOQ1RJT05fUE9XRVI7CgkJCWdwaW9zID0gPCZncGlvIDE1IEdQSU9fQUNUSVZFX0xPVz47CgkJfTsKCX07Cn07CgomZ21hYzAgewoJbnZtZW0tY2VsbHMgPSA8Jm1hY2FkZHJfZmFjdG9yeV8zZmZmND47Cgludm1lbS1jZWxsLW5hbWVzID0gIm1hYy1hZGRyZXNzIjsKfTsKCiZnbWFjMSB7Cgludm1lbS1jZWxsLW5hbWVzID0gIm1hYy1hZGRyZXNzIjsKfTsKCiZldGhwaHk0IHsKCS9kZWxldGUtcHJvcGVydHkvIGludGVycnVwdHM7Cn07CgoKJm5hbmQgewoJc3RhdHVzID0gIm9rYXkiOwoKCXBhcnRpdGlvbnMgewoJCWNvbXBhdGlibGUgPSAiZml4ZWQtcGFydGl0aW9ucyI7CgkJI2FkZHJlc3MtY2VsbHMgPSA8MT47CgkJI3NpemUtY2VsbHMgPSA8MT47CgoJCXBhcnRpdGlvbkAwIHsKCQkJbGFiZWwgPSAidS1ib290IjsKCQkJcmVnID0gPDB4MCAweDgwMDAwPjsKCQl9OwoJCXBhcnRpdGlvbkA4MDAwMCB7CgkJCWxhYmVsID0gInUtYm9vdC1lbnYiOwoJCQlyZWcgPSA8MHg4MDAwMCAweDQwMDAwPjsKCQl9OwoJCXBhcnRpdGlvbkBjMDAwMCB7CgkJCWxhYmVsID0gIkZhY3RvcnkiOwoJCQlyZWcgPSA8MHhjMDAwMCAweDQwMDAwPjsKCQkJbnZtZW0tbGF5b3V0IHsKCQkJCWNvbXBhdGlibGUgPSAiZml4ZWQtbGF5b3V0IjsKCQkJCSNhZGRyZXNzLWNlbGxzID0gPDE+OwoJCQkJI3NpemUtY2VsbHMgPSA8MT47CgoJCQkJZWVwcm9tX2ZhY3RvcnlfMDogZWVwcm9tQDAgewoJCQkJCXJlZyA9IDwweDAgMHhlMDA+OwoJCQkJfTsKCgkJCQltYWNhZGRyX2ZhY3RvcnlfM2ZmZjQ6IG1hY2FkZHJAM2ZmZjQgewoJCQkJCXJlZyA9IDwweDQgMHg2PjsKCQkJCX07CgoJCQkJbWFjYWRkcl9mYWN0b3J5XzNmZmZhOiBtYWNhZGRyQDNmZmZhIHsKCQkJCQlyZWcgPSA8MHhhIDB4Nj47CgkJCQl9OwoJCQl9OwoKCQl9OwoKCQlwYXJ0aXRpb25AMTAwMDAwIHsKCQkJbGFiZWwgPSAiQ29uZmlnIjsKCQkJcmVnID0gPDB4MTAwMDAwIDB4NDAwMDA+OwoJCX07CgkJcGFydGl0aW9uQDE0MDAwMCB7CgkJCWxhYmVsID0gIkNvbmZpZzIiOwoJCQlyZWcgPSA8MHgxNDAwMDAgMHg4MDAwMD47CgkJfTsKCQlwYXJ0aXRpb25AMUMwMDAwIHsKCQkJbGFiZWwgPSAiZmFjdG9yeTIiOwoJCQlyZWcgPSA8MHgxQzAwMDAgMHg0MDAwMD47CgkJfTsKCQlwYXJ0aXRpb25AMjAwMDAwIHsKCQkJbGFiZWwgPSAicGx1Z2luIjsKCQkJcmVnID0gPDB4MjAwMDAwIDB4MjQwMDAwMD47CgkJfTsKCQlwYXJ0aXRpb25AMjYwMDAwMCB7CgkJCWxhYmVsID0gImxvZyI7CgkJCXJlZyA9IDwweDI2MDAwMDAgMHg0MDAwMDA+OwoJCX07CgoJCXBhcnRpdGlvbkAyQTAwMDAwIHsKCQkJbGFiZWwgPSAiZmlybXdhcmUiOwoJCQlyZWcgPSA8MHgyQTAwMDAwIDB4NTUwMDAwMD47CgoJCQljb21wYXRpYmxlID0gImZpeGVkLXBhcnRpdGlvbnMiOwoJCQkjYWRkcmVzcy1jZWxscyA9IDwxPjsKCQkJI3NpemUtY2VsbHMgPSA8MT47CgoJCQlwYXJ0aXRpb25AMCB7CgkJCQlsYWJlbCA9ICJrZXJuZWwiOwoJCQkJcmVnID0gPDB4MCAweDQwMDAwMD47CgkJCX07CgoJCQlwYXJ0aXRpb25ANDAwMDAwIHsKCQkJCWxhYmVsID0gInViaSI7CgkJCQlyZWcgPSA8MHg0MDAwMDAgMHg1MTAwMDAwPjsKCQkJfTsKCQl9OwoJfTsKfTsKCiZwY2llIHsKCXN0YXR1cyA9ICJva2F5IjsKfTsKCiZwY2llMSB7Cgl3aWZpQDAsMCB7CgkJY29tcGF0aWJsZSA9ICJtZWRpYXRlayxtdDc2IjsKCQlyZWcgPSA8MHgwMDAwIDAgMCAwIDA+OwoKCQltZWRpYXRlayxkaXNhYmxlLXJhZGFyLWJhY2tncm91bmQ7CgoJCW52bWVtLWNlbGxzID0gPCZlZXByb21fZmFjdG9yeV8wPjsKCQludm1lbS1jZWxsLW5hbWVzID0gImVlcHJvbSI7Cgl9Owp9OwoKJnN0YXRlX2RlZmF1bHQgewoJZ3BpbyB7CgkJZ3JvdXBzID0gImkyYyIsICJqdGFnIiwgIndkdCI7CgkJZnVuY3Rpb24gPSAiZ3BpbyI7Cgl9Owp9OwoKJnN3aXRjaDAgewoJcG9ydHMgewoJCXBvcnRAMCB7CgkJCXN0YXR1cyA9ICJva2F5IjsKCQkJbGFiZWwgPSAibGFuMCI7CgkJfTsKCQlwb3J0QDEgewoJCQlzdGF0dXMgPSAib2theSI7CgkJCWxhYmVsID0gImxhbjEiOwoJCX07CgoJCXBvcnRAMiB7CgkJCXN0YXR1cyA9ICJva2F5IjsKCQkJbGFiZWwgPSAibGFuMiI7CgkJfTsKCgkJcG9ydEAzIHsKCQkJc3RhdHVzID0gIm9rYXkiOwoJCQlsYWJlbCA9ICJ3YW4iOwoJCX07Cgl9Owp9Owo=',
+          }
+          os.makedirs('target/linux/ramips/dts', exist_ok=True)
+          for fn, payload in dts.items():
+            open('target/linux/ramips/dts/' + fn, 'wb').write(base64.b64decode(payload))
+            print('wrote ' + fn)
+          # mk Device
+          mk = base64.b64decode('CgojIC0tLS0gUWlob28gVDVHIC8gVDZN77yI55SxIGltbW9ydGFsd3J0IFBSIzI0MzYg56e75qSN5YiwIDI1LjEy77yM5LuFIGFyZ29u77yJLS0tLQpkZWZpbmUgRGV2aWNlL3FpaG9vX3Q1ZwogICQoRGV2aWNlL2RzYS1taWdyYXRpb24pCiAgJChEZXZpY2UvbmFuZCkKICBERVZJQ0VfVkVORE9SIDo9IFFpaG9vCiAgREVWSUNFX01PREVMIDo9IFQ1RwogIERFVklDRV9BTFQwX1ZFTkRPUiA6PSBRaWhvbwogIERFVklDRV9BTFQwX01PREVMIDo9IEFYMTgwMAogIElNQUdFX1NJWkUgOj0gOTAxMTJrCiAgS0VSTkVMX0xPQURBRERSIDo9IDB4ODIwMDAwMDAKICBLRVJORUwgOj0ga2VybmVsLWJpbiB8IHJlbG9jYXRlLWtlcm5lbCAkKGxvYWRhZGRyLXkpIHwgbHptYSB8IFwKCWZpdCBsem1hICQkKEtESVIpL2ltYWdlLSQkKGZpcnN0d29yZCAkJChERVZJQ0VfRFRTKSkuZHRiCiAgREVWSUNFX1BBQ0tBR0VTICs9IGttb2QtbXQ3NjAzIGttb2QtbXQ3NjE1ZSBrbW9kLW10NzY2My1maXJtd2FyZS1hcCAtdWJvb3QtZW52dG9vbHMKZW5kZWYKVEFSR0VUX0RFVklDRVMgKz0gcWlob29fdDVnCgpkZWZpbmUgRGV2aWNlL3FpaG9vX3Q2bQogICQoRGV2aWNlL2RzYS1taWdyYXRpb24pCiAgJChEZXZpY2UvbmFuZCkKICBERVZJQ0VfVkVORE9SIDo9IFFpaG9vCiAgREVWSUNFX01PREVMIDo9IFQ2TQogIERFVklDRV9BTFQwX1ZFTkRPUiA6PSBRaWhvbwogIERFVklDRV9BTFQwX01PREVMIDo9IEFYMTgwMAogIElNQUdFX1NJWkUgOj0gOTAxMTJrCiAgS0VSTkVMX0xPQURBRERSIDo9IDB4ODIwMDAwMDAKICBLRVJORUwgOj0ga2VybmVsLWJpbiB8IHJlbG9jYXRlLWtlcm5lbCAkKGxvYWRhZGRyLXkpIHwgbHptYSB8IFwKCWZpdCBsem1hICQkKEtESVIpL2ltYWdlLSQkKGZpcnN0d29yZCAkJChERVZJQ0VfRFRTKSkuZHRiCiAgREVWSUNFX1BBQ0tBR0VTICs9IGttb2QtbXQ3OTE1ZSBrbW9kLW10NzkxNS1maXJtd2FyZSBrbW9kLXVzYjMgLXVib290LWVudnRvb2xzCmVuZGVmClRBUkdFVF9ERVZJQ0VTICs9IHFpaG9vX3Q2bQo=').decode()
+          with open('target/linux/ramips/image/mt7621.mk', 'a', encoding='utf-8') as f:
+            f.write(mk)
+          print('appended qihoo devices to mt7621.mk')
+          # base-files board 识别
+          inj = base64.b64decode('aW1wb3J0IHN5cywgb3MKcm9vdCA9IHN5cy5hcmd2WzFdCkIgPSAndGFyZ2V0L2xpbnV4L3JhbWlwcy9tdDc2MjEvYmFzZS1maWxlcy8nCgpkZWYgaW5zKHJlbCwgZnVuYywgc25pcCk6CiAgICBwID0gb3MucGF0aC5qb2luKHJvb3QsIEIgKyByZWwpCiAgICBpZiBub3Qgb3MucGF0aC5leGlzdHMocCk6CiAgICAgICAgcHJpbnQoJ1dBUk4gbWlzc2luZyAnICsgcCk7IHJldHVybgogICAgcyA9IG9wZW4ocCwgZW5jb2Rpbmc9J3V0Zi04JywgZXJyb3JzPSdzdXJyb2dhdGVlc2NhcGUnKS5yZWFkKCkKICAgIG1hcmtlciA9IHNuaXAuc3RyaXAoKS5zcGxpdCgnXG4nKVswXS5zdHJpcCgpCiAgICBpZiBtYXJrZXIgaW4gczoKICAgICAgICBwcmludCgnc2tpcCBhbHJlYWR5LWluamVjdGVkICcgKyByZWwpOyByZXR1cm4KICAgIHN0YXJ0ID0gMAogICAgaWYgZnVuYzoKICAgICAgICBpID0gcy5maW5kKGZ1bmMpCiAgICAgICAgaWYgaSA8IDA6CiAgICAgICAgICAgIHByaW50KCdXQVJOIG5vIGZ1bmMgIiVzIiBpbiAlcycgJSAoZnVuYywgcmVsKSk7IHJldHVybgogICAgICAgIHN0YXJ0ID0gaQogICAgaiA9IHMuZmluZCgnY2FzZSAiJGJvYXJkIiBpbicsIHN0YXJ0KQogICAgaWYgaiA8IDA6CiAgICAgICAgcHJpbnQoJ1dBUk4gbm8gY2FzZSBpbiAnICsgcmVsKTsgcmV0dXJuCiAgICBqICs9IGxlbignY2FzZSAiJGJvYXJkIiBpbicpCiAgICBzID0gc1s6al0gKyAnXG4nICsgc25pcCArIHNbajpdCiAgICBvcGVuKHAsICd3JywgZW5jb2Rpbmc9J3V0Zi04JywgZXJyb3JzPSdzdXJyb2dhdGVlc2NhcGUnKS53cml0ZShzKQogICAgcHJpbnQoJ2luamVjdGVkICcgKyByZWwpCgppbnMoJ2V0Yy9ib2FyZC5kLzAxX2xlZHMnLCBOb25lLCAncWlob28sdDVnfFxcXG5xaWhvbyx0Nm0pXG5cdHVjaWRlZl9zZXRfbGVkX25ldGRldiAid2FuIiAid2FuIiAiZ3JlZW46d2FuIiAid2FuIiAibGluayB0eCByeCJcblx0OzsnKQppbnMoJ2V0Yy9ib2FyZC5kLzAyX25ldHdvcmsnLCAncmFtaXBzX3NldHVwX2ludGVyZmFjZXMoKScsCiAgICAncWlob28sdDVnKVxuXHR1Y2lkZWZfc2V0X2ludGVyZmFjZXNfbGFuX3dhbiAibGFuMSBsYW4wIiAid2FuIlxuXHQ7O1xucWlob28sdDZtKVxuXHR1Y2lkZWZfc2V0X2ludGVyZmFjZXNfbGFuX3dhbiAibGFuMSBsYW4yIGxhbjAiICJ3YW4iXG5cdDs7JykKaW5zKCdldGMvYm9hcmQuZC8wMl9uZXR3b3JrJywgJ3JhbWlwc19zZXR1cF9tYWNzKCknLAogICAgJ3FpaG9vLHQ1Z3xcXFxucWlob28sdDZtKVxuXHRsYW5fbWFjPSQobXRkX2dldF9tYWNfYmluYXJ5IGZhY3RvcnkgMHg0KVxuXHR3YW5fbWFjPSQobWFjYWRkcl9hZGQgIiRsYW5fbWFjIiAxKVxuXHRsYWJlbF9tYWM9JHdhbl9tYWNcblx0OzsnKQppbnMoJ2V0Yy9ob3RwbHVnLmQvaWVlZTgwMjExLzEwX2ZpeF93aWZpX21hYycsIE5vbmUsCiAgICAncWlob28sdDVnfFxcXG5xaWhvbyx0Nm0pXG5cdGFkZHI9JChtdGRfZ2V0X21hY19iaW5hcnkgZmFjdG9yeSAweDQpXG5cdFsgIiRQSFlOQlIiID0gIjAiIF0gJiYgbWFjYWRkcl9hZGQgJGFkZHIgMyA+IC9zeXMke0RFVlBBVEh9L21hY2FkZHJlc3Ncblx0WyAiJFBIWU5CUiIgPSAiMSIgXSAmJiBtYWNhZGRyX2FkZCAkYWRkciA0ID4gL3N5cyR7REVWUEFUSH0vbWFjYWRkcmVzc1xuXHQ7OycpCmlucygnbGliL3VwZ3JhZGUvcGxhdGZvcm0uc2gnLCAncGxhdGZvcm1fZG9fdXBncmFkZSgpJywKICAgICdxaWhvbyx0NWd8XFxcbnFpaG9vLHQ2bSlcblx0bmFuZF9kb191cGdyYWRlICIkMSJcblx0OzsnKQo=').decode()
+          exec(compile(inj, 'inject_board.py', 'exec'))
+          PYEOF
+          grep -q 'define Device/qihoo_t5g' target/linux/ramips/image/mt7621.mk \
+            || { echo '::error::机型注入失败'; exit 1; }
+
+      - name: 生成 .config（仅 T5G/T6M + argon）
+        run: |
+          cd "$SRC"
+          set -euo pipefail
+          : > .config
+          cat >> .config <<'CFG'
+          CONFIG_TARGET_ramips=y
+          CONFIG_TARGET_ramips_mt7621=y
+          CONFIG_TARGET_MULTI_PROFILE=y
+          CONFIG_TARGET_PER_DEVICE_ROOTFS=y
+          CONFIG_DEVEL=y
+          # CONFIG_SIGNED_PACKAGES is not set
+          # CONFIG_SIGNATURE_CHECK is not set
+          CONFIG_PACKAGE_luci=y
+          CONFIG_PACKAGE_luci-theme-argon=y
+          CONFIG_PACKAGE_libmbedtls=y
+          CONFIG_PACKAGE_libustream-mbedtls=y
+          CFG
+          sed -i 's/^          //' .config
+          make defconfig
+          # 只保留两台机型，其余全部关闭
+          for d in $(grep -oE '^config TARGET_DEVICE_ramips_mt7621_DEVICE_[^ ]+' \
+                     tmp/.config-target.in 2>/dev/null | sed 's/^config TARGET_DEVICE_ramips_mt7621_DEVICE_//'); do
+            case "$d" in qihoo_t5g|qihoo_t6m) continue;; esac
+            echo "# CONFIG_TARGET_DEVICE_ramips_mt7621_DEVICE_${d} is not set" >> .config
+          done
+          for d in qihoo_t5g qihoo_t6m; do
+            k="CONFIG_TARGET_DEVICE_ramips_mt7621_DEVICE_${d}"
+            sed -i "s|^# ${k} is not set$|${k}=y|" .config
+            grep -q "^${k}=y$" .config || echo "${k}=y" >> .config
+          done
+          # argon 兜底（defconfig 之后写回，不再 defconfig）
+          grep -q '^CONFIG_PACKAGE_luci-theme-argon=y$' .config \
+            || echo 'CONFIG_PACKAGE_luci-theme-argon=y' >> .config
+          echo '===== 校验 ====='
+          for d in qihoo_t5g qihoo_t6m; do
+            grep -q "^CONFIG_TARGET_DEVICE_ramips_mt7621_DEVICE_${d}=y$" .config \
+              || { echo "::error::机型 ${d} 未选中"; exit 1; }
+          done
+          grep -q '^CONFIG_TARGET_ramips_mt7621=y$' .config || { echo '::error::subtarget 未选中'; exit 1; }
+          grep -q '^CONFIG_PACKAGE_luci-theme-argon=y$' .config || { echo '::error::argon 未选中'; exit 1; }
+          n=$(grep -cE '^CONFIG_TARGET_DEVICE_ramips_mt7621_DEVICE_.*=y$' .config || true)
+          echo "启用机型: $n"
+
+      - name: 下载源码包并编译
+        run: |
+          cd "$SRC"
+          export CCACHE_DIR CCACHE_MAXSIZE CCACHE_COMPRESS CCACHE_NOHASHDIR
+          for i in 1 2 3; do make -j8 download < /dev/null && break; sleep 10; done
+          set -o pipefail
+          if make -j"$(nproc)" 2>&1 | tee build.log; then
+            echo '>>> 编译成功'
+          else
+            echo '::warning::并行编译失败，单线程 V=s 复现'
+            make -j1 V=s 2>&1 | tee -a error.log || true
+            tail -120 error.log || true
+            exit 1
+          fi
+
+      - name: 收集产物
+        id: collect
+        run: |
+          cd "$SRC"
+          set -euo pipefail
+          B=bin/targets/ramips/mt7621
+          OUT="$GITHUB_WORKSPACE/out"; mkdir -p "$OUT"
+          shopt -s nullglob
+          n=0
+          for f in "$B"/*qihoo*t5g*sysupgrade.bin "$B"/*qihoo*t6m*sysupgrade.bin; do
+            cp -f "$f" "$OUT"/ && n=$((n+1))
+          done
+          ls -lh "$OUT"
+          [ "$n" -ge 2 ] || { echo "::error::应产出 2 个 sysupgrade.bin，实际 $n"; exit 1; }
+          (cd "$OUT" && sha256sum ./* > sha256sums.txt)
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: qihoo-t5g-t6m-argon
+          path: out/
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: 发布 Release
+        if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.make_release != false) }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          DATE=$(TZ=Asia/Shanghai date +%Y%m%d)
+          TAG="${TAG_PREFIX}-${DATE}"
+          cat > notes.md <<'EOF'
+          Qihoo T5G / T6M（MT7621 · 128MB NAND）固件 · 25.12
+
+          - 机型支持移植自 immortalwrt PR#2436，适配 25.12（内核 6.6）
+            （去 NMBM、修正 T5G ubi 分区越界）
+          - 主题：argon（仅此一项，未集成 iStore / 中文包 / wifi-boost）
+          - 产物：仅 sysupgrade.bin（NAND 机型，沿用现有 U-Boot/Breed 升级）
+          - 定时：每月 1、16 号各构建一次
+          - 警告：机型分区/无线为社区 PR 适配，刷机前请备份原厂 firmware 分区
+          EOF
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Qihoo T5G/T6M (argon) ${DATE}" --notes-file notes.md || true
+          else
+            gh release edit "$TAG" --title "Qihoo T5G/T6M (argon) ${DATE}" --notes-file notes.md || true
+          fi
+          for i in 1 2 3 4 5; do
+            gh release upload "$TAG" out/* --clobber && { echo '>>> release ok'; exit 0; }
+            sleep $((i*30))
+          done
+          echo '::warning::Release 上传失败，产物仍在 Actions artifact'; exit 0
