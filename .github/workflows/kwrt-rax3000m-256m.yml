@@ -81,11 +81,6 @@ jobs:
               && tar xf automake.tar.xz \
               && cd automake-1.17 \
               && ./configure --prefix=/usr/local -q \
-              # [ensure-luci-global] Web 后台核心包兜底（末次 defconfig 后强制写回，修复编译绿但无 LuCI）
-              _elu() { k="CONFIG_PACKAGE_$1"; grep -qE "^${k}=y$" .config && return 0; if grep -qE "^# ${k} is not set$" .config; then sed -i "s|^# ${k} is not set$|${k}=y|" .config; else echo "${k}=y" >> .config; fi; }
-              if grep -qE '^CONFIG_PACKAGE_luci-nginx=y$' .config; then _elu luci-nginx; else for s in luci-base luci-compat luci-mod-admin-full uhttpd uhttpd-mod-ubus luci-theme-bootstrap luci-theme-vantage luci-theme-argon; do grep -qE "^(CONFIG_PACKAGE_${s}=y|# CONFIG_PACKAGE_${s} is not set)$" .config && _elu "$s"; done; fi
-              if grep -qE '^(CONFIG_PACKAGE_luci=y|# CONFIG_PACKAGE_luci is not set)$' .config; then _elu luci; grep -qE '^CONFIG_PACKAGE_luci=y$' .config || { echo "::error::[ensure-luci] luci 未生效，刷机后无 Web 后台"; exit 1; }; fi
-              echo "[ok] Web 后台核心包已兜底校验"
               && make -j"$(nproc)" -s \
               && sudo make install -s )
           fi
@@ -385,6 +380,11 @@ jobs:
         run: |
           set -o pipefail
           cd openwrt
+          # [ensure-luci-global] Web 后台核心包兜底（末次 defconfig 后、make 前强制写回）
+          _elu() { k="CONFIG_PACKAGE_$1"; grep -qE "^${k}=y$" .config && return 0; if grep -qE "^# ${k} is not set$" .config; then sed -i "s|^# ${k} is not set$|${k}=y|" .config; else echo "${k}=y" >> .config; fi; }
+          if grep -qE '^CONFIG_PACKAGE_luci-nginx=y$' .config; then _elu luci-nginx; else for s in luci-base luci-compat luci-mod-admin-full uhttpd uhttpd-mod-ubus luci-theme-bootstrap luci-theme-vantage luci-theme-argon; do grep -qE "^(CONFIG_PACKAGE_${s}=y|# CONFIG_PACKAGE_${s} is not set)$" .config && _elu "$s"; done; fi
+          if grep -qE '^(CONFIG_PACKAGE_luci=y|# CONFIG_PACKAGE_luci is not set)$' .config; then _elu luci; grep -qE '^CONFIG_PACKAGE_luci=y$' .config || { echo "::error::[ensure-luci] luci 未生效，刷机后无 Web 后台"; exit 1; }; fi
+          echo "[ok] Web 后台核心包已兜底校验"
           # po2lmo 是 luci-base 的 host 工具（纯 C 源码），kiddin9 的 my-default-settings 在
           # install 阶段直接调用它生成 default.zh-cn.lmo。kconfig 递归环可能把 luci-base 压成 n，
           # 让 world 不编它的 host 工具 → po2lmo: command not found。这里直接从源码用 host gcc
