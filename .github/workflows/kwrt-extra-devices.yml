@@ -284,7 +284,8 @@ jobs:
               || { echo "::error::luci-base 未选中，中文界面不可能生效"; exit 1; }
             echo "✔ 中文：luci.mk 已内嵌 zh-cn 词条（独立语言包按设计禁用）"
           fi
-          for s in luci-app-store luci-i18n-base-zh-cn luci-theme-vantage; do
+          # zh-cn 已由上面的双路径分支校验（内嵌词条时该独立包符号不存在），此处不再重复硬校验
+          for s in luci-app-store luci-theme-vantage; do
             grep -qE "^CONFIG_PACKAGE_${s}=y$" .config \
               || { echo "::error::${s} 未生效（iStore / 中文包 / 主题会缺失）"; exit 1; }
           done
