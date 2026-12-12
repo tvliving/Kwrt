@@ -122,10 +122,10 @@ qctl="$(find feeds package -type f -path '*/luci-app-quickstart/luasrc/controlle
 if [ -z "$qctl" ]; then
   echo "::error::未找到 quickstart controller，界面中文无法保证"; exit 1
 fi
-if grep -q 'quickstart_vue_lang' "$qctl"; then
+if grep -q 'i18n.translate("quickstart_vue_lang")\|i18n.translate(\'quickstart_vue_lang\')' "$qctl"; then
   echo "::error::quickstart controller 仍存在 translate(quickstart_vue_lang)，语言会回退英文"; exit 1
 fi
-if [ -n "$qhome" ] && grep -q 'quickstart_vue_lang' "$qhome"; then
+if [ -n "$qhome" ] && grep -q 'i18n.translate("quickstart_vue_lang")\|i18n.translate(\'quickstart_vue_lang\')' "$qhome"; then
   echo "::error::quickstart home.htm 仍存在 translate(quickstart_vue_lang)，首页会回退英文"; exit 1
 fi
 echo "[ok] quickstart 全量中文化完成（扫描 $qs_count 个文件；controller + view 均写死 zh-cn）"
