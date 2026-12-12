@@ -81,16 +81,54 @@ while IFS= read -r f; do
   sed -i "s/set luci.main.lang='auto'/set luci.main.lang='zh-cn'/" "$f"
 done < <(find feeds package -type f -path '*/my-default-settings/files/etc/uci-defaults/*' 2>/dev/null || true)
 
-echo "== I18N 4/5: quickstart 中文文案与 iStore 首页入口 =="
-q="$(find feeds package -type f -path '*/luci-app-quickstart/luasrc/controller/quickstart.lua' 2>/dev/null | head -n1 || true)"
-if [ -n "$q" ]; then
-  sed -i 's/lang = "en"/lang = "zh-cn"/' "$q"
-  # NetworkGuide 菜单标题依赖该包 zh-cn 词条；独立语言包禁用后须在控制器里直接写中文
-  sed -i 's/_("NetworkGuide")/"网络向导"/' "$q"
-  echo "[ok] quickstart Vue 语言回退与 NetworkGuide 菜单已中文化"
-else
-  echo "::warning::未找到 quickstart controller，跳过 Vue 语言修正"
+echo "== I18N 4/5: quickstart 全量中文化（controller + view，抗上游滚动更新）=="
+# 背景：quickstart 来自 kiddin9/op-packages（main 分支，随时更新）。Vue 界面语言由
+#   controller/quickstart.lua 与 luasrc/view/quickstart/*.htm 里各自的 vue_lang() 决定，
+#   它们都读 i18n.translate("quickstart_vue_lang")；lmo 词条缺失或上游结构变化时会回退 en，
+#   于是首页 / NetworkGuide 向导 / NetworkPort(NIC Assignment) 全变英文。
+# 一次性修法：不依赖 lmo、不依赖行号，遍历所有相关文件把语言来源直接写死 zh-cn，
+#   并把菜单标题写死中文。幂等，可重复执行，上游改动后重跑仍生效。
+QS_FILES="$(find feeds package -type f \
+  \( -path '*/luci-app-quickstart/luasrc/controller/*.lua' \
+     -o -path '*/luci-app-quickstart/luasrc/view/*.htm' \
+     -o -path '*/luci-app-quickstart/luasrc/view/quickstart/*.htm' \
+  \) 2>/dev/null || true)"
+qs_count=0
+for q in $QS_FILES; do
+  python3 - "$q" <<'PYEOF'
+import sys, io
+p = sys.argv[1]
+try:
+    s = io.open(p, encoding="utf-8").read()
+except Exception as e:
+    print("::warning::读取失败 %s: %s" % (p, e)); sys.exit(0)
+old = s
+# 语言来源：直接返回 zh-cn（覆盖 translate 的各种写法与大小写空格差异）
+import re
+s = re.sub(r'i18n\.translate\(\s*["\']quickstart_vue_lang["\']\s*\)', '"zh-cn"', s)
+# 菜单/标题：写死中文，绕过 lmo
+s = s.replace('_("NetworkGuide")', '"网络向导"')
+s = s.replace('_("NetworkPort")', '"网口配置"')
+s = s.replace('_("QuickStart")', '"快速启动"')
+if s != old:
+    io.open(p, "w", encoding="utf-8", newline="\n").write(s)
+    print("[zh] 已中文化: %s" % p)
+PYEOF
+  qs_count=$((qs_count+1))
+done
+# 硬断言：语言文件确实被写死 zh-cn（首页 home.htm + controller 至少一个命中 translate 替换或已有 zh-cn）
+qhome="$(find feeds package -type f -path '*/luci-app-quickstart/luasrc/view/quickstart/home.htm' 2>/dev/null | head -n1 || true)"
+qctl="$(find feeds package -type f -path '*/luci-app-quickstart/luasrc/controller/quickstart.lua' 2>/dev/null | head -n1 || true)"
+if [ -z "$qctl" ]; then
+  echo "::error::未找到 quickstart controller，界面中文无法保证"; exit 1
 fi
+if grep -q 'quickstart_vue_lang' "$qctl"; then
+  echo "::error::quickstart controller 仍存在 translate(quickstart_vue_lang)，语言会回退英文"; exit 1
+fi
+if [ -n "$qhome" ] && grep -q 'quickstart_vue_lang' "$qhome"; then
+  echo "::error::quickstart home.htm 仍存在 translate(quickstart_vue_lang)，首页会回退英文"; exit 1
+fi
+echo "[ok] quickstart 全量中文化完成（扫描 $qs_count 个文件；controller + view 均写死 zh-cn）"
 h="$(find feeds package -type f -path '*/luci-app-quickstart/root/etc/quickstart/home-launcher.json' 2>/dev/null | head -n1 || true)"
 if [ -n "$h" ]; then
   python3 - "$h" <<'PYEOF'
