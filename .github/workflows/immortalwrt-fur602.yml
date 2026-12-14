@@ -382,6 +382,15 @@ jobs:
           B="$(pwd)/bin/targets/mediatek/filogic"
           TAG="${TAG_PREFIX}-$(date +%Y.%m.%d)-${GITHUB_RUN_NUMBER}"
           echo "TAG=$TAG"
+          # Release 资产统一加主仓库前缀，便于区分来源
+          ASSET_PREFIX="Kwrt-"
+          STAGE="$RUNNER_TEMP/fur602-release-assets"
+          rm -rf "$STAGE" && mkdir -p "$STAGE"
+          for f in "$B"/*honor_fur-602*; do
+            [ -f "$f" ] || continue
+            cp -f "$f" "$STAGE/${ASSET_PREFIX}$(basename "$f")"
+          done
+          ls -lh "$STAGE"
           cat > /tmp/fur602-notes.md <<'EOF'
           ## HONOR FUR-602 / FUR-603（MT7981B 128M）
 
@@ -409,7 +418,8 @@ jobs:
           - 无线首启增强：CN 国码、5G 160MHz、802.11k/v/r
           EOF
           n=0
-          until gh release create "$TAG" "$B"/*honor_fur-602* \
+          until gh release create "$TAG" "$STAGE"/* \
+            --repo "$GITHUB_REPOSITORY" \
             --title "HONOR FUR-602 · Kwrt 25.12（TimouL 闭源 WiFi）· $(date +%Y-%m-%d)" \
             --notes-file /tmp/fur602-notes.md; do
             n=$((n + 1))
@@ -418,7 +428,7 @@ jobs:
             sleep 60
           done
           for i in 1 2 3 4 5; do
-            if gh release upload "$TAG" "$B"/*honor_fur-602* --clobber; then
+            if gh release upload "$TAG" "$STAGE"/* --repo "$GITHUB_REPOSITORY" --clobber; then
               echo ">>> 已发布/更新: $TAG"
               break
             fi
