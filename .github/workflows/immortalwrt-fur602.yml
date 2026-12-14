@@ -1,4 +1,4 @@
-name: ImmortalWrt 24.10 · HONOR FUR-602 (TimouL 闭源 WiFi)
+name: Kwrt 25.12 · HONOR FUR-602 (TimouL 闭源 WiFi)
 
 # ============================================================
 # HONOR FUR-602 / FUR-603（MT7981B 128M SPI-NAND）固件构建
@@ -51,7 +51,7 @@ env:
   # TimouL 实机出包对应的已验证基线（6.6.95 + 原生 FUR-602 适配 + 闭源 mt_wifi）
   BASE_COMMIT: 0be8d7699aac404fc540e854723cc686eae20673
   CONFIG_FILE: .github/fur602/honor_fur-602.config
-  TAG_PREFIX: immortalwrt-24.10-fur602
+  TAG_PREFIX: kwrt-25.12-fur602
   CCACHE_DIR: ${{ github.workspace }}/src/.ccache
   CCACHE_MAXSIZE: 9G
   CCACHE_COMPRESS: 'true'
@@ -410,7 +410,7 @@ jobs:
           EOF
           n=0
           until gh release create "$TAG" "$B"/*honor_fur-602* \
-            --title "HONOR FUR-602 · ImmortalWrt 24.10（TimouL 闭源 WiFi）· $(date +%Y-%m-%d)" \
+            --title "HONOR FUR-602 · Kwrt 25.12（TimouL 闭源 WiFi）· $(date +%Y-%m-%d)" \
             --notes-file /tmp/fur602-notes.md; do
             n=$((n + 1))
             [ "$n" -ge 3 ] && break
