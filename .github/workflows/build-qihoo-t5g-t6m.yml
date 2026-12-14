@@ -166,6 +166,9 @@ jobs:
             sed -i "s|^# ${k} is not set$|${k}=y|" .config
             grep -q "^${k}=y$" .config || echo "${k}=y" >> .config
           done
+          # 机型选择是在 make defconfig 之后手工写回的，必须再跑一次 defconfig，
+          # 否则 DEVICE_PACKAGES 不展开成 CONFIG_PACKAGE_*，kmod 未编译 → apk 报 no such package
+          make defconfig
           # argon 兜底（defconfig 之后写回，不再 defconfig）
           grep -q '^CONFIG_PACKAGE_luci-theme-argon=y$' .config \
             || echo 'CONFIG_PACKAGE_luci-theme-argon=y' >> .config
@@ -176,6 +179,10 @@ jobs:
           done
           grep -q '^CONFIG_TARGET_ramips_mt7621=y$' .config || { echo '::error::subtarget 未选中'; exit 1; }
           grep -q '^CONFIG_PACKAGE_luci-theme-argon=y$' .config || { echo '::error::argon 未选中'; exit 1; }
+          for p in kmod-mt7603 kmod-mt7615e kmod-mt7663-firmware-ap; do
+            grep -q "^CONFIG_PACKAGE_${p}=y$" .config \
+              || { echo "::error::$p 未选中（DEVICE_PACKAGES 未展开）"; exit 1; }
+          done
           n=$(grep -cE '^CONFIG_TARGET_DEVICE_ramips_mt7621_DEVICE_.*=y$' .config || true)
           echo "启用机型: $n"
 
