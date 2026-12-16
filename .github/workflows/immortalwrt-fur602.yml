@@ -376,6 +376,9 @@ jobs:
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.make_release == true || inputs.make_release == 'true' || inputs.make_release == '' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # cd src 后 git remote 指向 s9xxx，gh 按 cwd remote 推断目标仓库会 403；
+          # 显式 GH_REPO + --repo 确保发到本仓库，避免假成功。
+          GH_REPO: ${{ github.repository }}
         run: |
           set -e
           cd src
@@ -417,21 +420,28 @@ jobs:
           - 闭源 MTK WiFi 全栈 + 硬件 NAT 加速
           - 无线首启增强：CN 国码、5G 160MHz、802.11k/v/r
           EOF
-          n=0
-          until gh release create "$TAG" "$STAGE"/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "HONOR FUR-602 · Kwrt 25.12（TimouL 闭源 WiFi）· $(date +%Y-%m-%d)" \
-            --notes-file /tmp/fur602-notes.md; do
-            n=$((n + 1))
-            [ "$n" -ge 3 ] && break
-            echo ">>> 第 $n 次创建/上传失败，60s 后重试"
+          create_ok=0
+          for n in 1 2 3; do
+            if gh release create "$TAG" "$STAGE"/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "HONOR FUR-602 · Kwrt 25.12（TimouL 闭源 WiFi）· $(date +%Y-%m-%d)" \
+              --notes-file /tmp/fur602-notes.md; then
+              create_ok=1; break
+            fi
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo ">>> Release $TAG 已存在，直接更新资产"
+              create_ok=1; break
+            fi
+            echo ">>> 第 $n 次创建失败，60s 后重试"
             sleep 60
           done
+          [ "$create_ok" -eq 1 ] || { echo "::error::创建 Release $TAG 失败（已重试 3 次）"; exit 1; }
+          upload_ok=0
           for i in 1 2 3 4 5; do
             if gh release upload "$TAG" "$STAGE"/* --repo "$GITHUB_REPOSITORY" --clobber; then
-              echo ">>> 已发布/更新: $TAG"
-              break
+              upload_ok=1; echo ">>> 已发布/更新: $TAG"; break
             fi
             echo ">>> 第 $i 次上传失败或撞限速，60s 后重试"
             sleep 60
           done
+          [ "$upload_ok" -eq 1 ] || { echo "::error::上传 Release 资产失败（已重试 5 次）"; exit 1; }
