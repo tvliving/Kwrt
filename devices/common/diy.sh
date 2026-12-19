@@ -2,23 +2,30 @@
 #=================================================
 shopt -s extglob
 
-# dwarves 1.31 官方源 fedorapeople.org 在 CI runner 上 connection reset，
-# openwrt 官方镜像尚未收录 1.31 -> tools/dwarves/compile 下载 404 中断。
-# 修复：预先把 GitHub acmel/dwarves v1.31 tarball 放进 dl/，download.pl 校验 hash 匹配后直接
-# 跳过下载（download.pl 第 305 行：本地文件 hash 匹配即 exit 0）。一处修复覆盖所有 target。
+# dwarves 1.31 官方 tar.xz（含 lib/bpf 子模块）在 fedorapeople 偶发 reset/404。
+# Debian/Ubuntu 的 dwarves_1.31.orig.tar.xz 与 OpenWrt PKG_HASH 完全一致，作为镜像。
+# 预下载到 dl/ 后 download.pl 校验 hash 匹配即跳过联网下载，一处修复覆盖所有 target。
 if [ -f tools/dwarves/Makefile ]; then
-  DW_HASH=2b6511691bda2b3ae328987092902d30fd073ef7c8754894f4a69271a66686f2
-  DW_FILE=dwarves-1.31.tar.gz
+  DW_HASH=0a7f255ccacf8cc7f8cd119099eb327179b4b3c67cb015af646af6d0cb03054d
+  DW_FILE=dwarves-1.31.tar.xz
   if [ ! -f "dl/$DW_FILE" ] || [ "$(sha256sum "dl/$DW_FILE" | cut -d" " -f1)" != "$DW_HASH" ]; then
     mkdir -p dl
-    curl -fL --retry 5 --connect-timeout 10 -o "dl/$DW_FILE" \
-      https://codeload.github.com/acmel/dwarves/tar.gz/refs/tags/v1.31
-    GOT="$(sha256sum "dl/$DW_FILE" | cut -d" " -f1)"
+    ok=0
+    for url in \
+      http://archive.ubuntu.com/ubuntu/pool/universe/d/dwarves/dwarves_1.31.orig.tar.xz \
+      https://fedorapeople.org/~acme/dwarves/dwarves-1.31.tar.xz \
+      https://mirrors.edge.kernel.org/ubuntu/pool/universe/d/dwarves/dwarves_1.31.orig.tar.xz; do
+      echo "[dwarves] 尝试下载 $url"
+      curl -fL --retry 3 --connect-timeout 10 --max-time 300 -o "dl/$DW_FILE.tmp" "$url" && { ok=1; break; }
+    done
+    [ "$ok" = 1 ] || { echo "::error::dwarves 官方完整源码包下载失败"; exit 1; }
+    GOT="$(sha256sum "dl/$DW_FILE.tmp" | cut -d" " -f1)"
     [ "$GOT" = "$DW_HASH" ] || { echo "::error::dwarves tarball hash 不匹配: $GOT"; exit 1; }
+    mv -f "dl/$DW_FILE.tmp" "dl/$DW_FILE"
   fi
-  sed -i -E 's#^PKG_SOURCE:=.*#PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz#' tools/dwarves/Makefile
+  sed -i -E 's#^PKG_SOURCE:=.*#PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.xz#' tools/dwarves/Makefile
   sed -i -E "s#^PKG_HASH:=.*#PKG_HASH:=$DW_HASH#" tools/dwarves/Makefile
-  echo "[dwarves] 已预置 GitHub v1.31 tarball 到 dl/（hash 校验通过）"
+  echo "[dwarves] 已预置官方完整 tarball（含 lib/bpf 子模块）到 dl/，hash 校验通过"
 fi
 
 sed -i '$a src-git kiddin9 https://github.com/kiddin9/op-packages.git;main' feeds.conf.default
