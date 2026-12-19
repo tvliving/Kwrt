@@ -2,6 +2,16 @@
 #=================================================
 shopt -s extglob
 
+# dwarves 1.31 官方源 fedorapeople.org 在 CI runner 上 connection reset，
+# 而 openwrt 官方镜像尚未收录 1.31 -> tools/dwarves/compile 下载 404 中断。
+# 改用 GitHub acmel/dwarves v1.31 tarball（CI 天然可达、hash 稳定），一处修复覆盖所有 target。
+if [ -f tools/dwarves/Makefile ]; then
+  sed -i -E 's#^PKG_SOURCE:=.*#PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz#' tools/dwarves/Makefile
+  sed -i -E 's#^PKG_SOURCE_URL:=.*#PKG_SOURCE_URL:=https://codeload.github.com/acmel/dwarves/tar.gz/refs/tags/v$(PKG_VERSION)#' tools/dwarves/Makefile
+  sed -i -E 's#^PKG_HASH:=.*#PKG_HASH:=2b6511691bda2b3ae328987092902d30fd073ef7c8754894f4a69271a66686f2#' tools/dwarves/Makefile
+  echo "[dwarves] 已切换到 GitHub v1.31 可靠源"
+fi
+
 sed -i '$a src-git kiddin9 https://github.com/kiddin9/op-packages.git;main' feeds.conf.default
 sed -i "/telephony/d" feeds.conf.default
 
