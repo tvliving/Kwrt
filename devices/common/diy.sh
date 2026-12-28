@@ -55,12 +55,13 @@ for bad in fullconenat; do
 	echo ">>> 已剔除 kiddin9/$bad（下载配方损坏，Unknown pack format）"
 done
 
-# kiddin9 的 xray-core 26.12.22 已内置 proxy/anytls，
-# 旧的 110-add-anytls-proxy.patch 再打会在 main/distro/all/all.go 处
-# "1 out of 1 hunk FAILED"，导致 xray-core 编译中断（Kwrt run 51986041211 等）。
-# 删除该过时补丁，沿用上游内置 anytls 实现。
-rm -f feeds/kiddin9/xray-core/patches/110-add-anytls-proxy.patch
-echo ">>> 已移除过时的 xray-core anytls 补丁（上游 26.12.22 已内置）"
+# kiddin9 的 xray-core 26.12.22 已内置 anytls / vmess-alterid / naive /
+# shadowsocksr / tuic / snell / shadowtls / kcptun（见其 Makefile PKG_LICENSE），
+# 110~180 这批 add-*/restore-* 补丁再打会在 infra/conf/vmess.go 等处
+# "hunk FAILED"，导致 xray-core 编译中断（Kwrt run 51986041211/52270598373）。
+# 删除全部过时补丁；保留 100-restore-allow-insecure 与 190/200/210 硬件加速 overlay。
+rm -f feeds/kiddin9/xray-core/patches/1[1-8]0-*.patch
+echo ">>> 已移除过时的 xray-core 110~180 补丁（上游 26.12.22 已内置）"
 
 sed --follow-symlinks -i "s#%C\"#%C by Kiddin'\"#" package/base-files/files/etc/os-release
 sed -i -e '$a /etc/bench.log' \
