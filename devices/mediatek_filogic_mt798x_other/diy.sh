@@ -40,7 +40,7 @@ define Device/cetron_ct3003-mod
   DEVICE_MODEL := CT3003 (U-Boot mod)
   DEVICE_DTS := mt7981b-cetron-ct3003-mod
   DEVICE_DTS_DIR := ../dts
-  DEVICE_PACKAGES := kmod-mt7981-firmware mt7981-wo-firmware
+  DEVICE_PACKAGES := kmod-mt7981-firmware mt7981-wo-firmware kmod-mt7915e
   UBINIZE_OPTS := -E 5
   BLOCKSIZE := 128k
   PAGESIZE := 2048
@@ -61,7 +61,7 @@ define Device/clx_s20l
   IMAGES := sysupgrade.bin
   KERNEL := kernel-bin | lzma | \\
 \tfit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
-  KERNEL_INITRAMFS := kernel-bin | lzma | \\
+  KERNEL_INITRAMFS := kernel-bin | lzma | \\ kmod-mt7915e
 \tfit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd | pad-to 64k
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
 endef
@@ -78,7 +78,7 @@ define Device/cmcc_a10-mod
   PAGESIZE := 2048
   KERNEL_IN_UBI := 1
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
-  DEVICE_PACKAGES := kmod-mt7981-firmware mt7981-wo-firmware
+  DEVICE_PACKAGES := kmod-mt7981-firmware mt7981-wo-firmware kmod-mt7915e
 endef
 TARGET_DEVICES += cmcc_a10-mod
 
@@ -88,7 +88,7 @@ define Device/cmcc_rax3000me-emmc
   DEVICE_MODEL := RAX3000Me (eMMC version)
   DEVICE_DTS := mt7981b-cmcc-rax3000me
   DEVICE_DTS_DIR := ../dts
-  DEVICE_PACKAGES := kmod-mt7981-firmware mt7981-wo-firmware kmod-usb3 f2fsck mkf2fs
+  DEVICE_PACKAGES := kmod-mt7981-firmware mt7981-wo-firmware kmod-usb3 f2fsck mkf2fs kmod-mt7915e
   KERNEL := kernel-bin | lzma | fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
   KERNEL_INITRAMFS := kernel-bin | lzma | fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd | pad-to 64k
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
@@ -102,7 +102,7 @@ define Device/cmcc_rax3000me-nand
   DEVICE_DTS := mt7981b-cmcc-rax3000me
   DEVICE_DTS_DIR := ../dts
   DEVICE_DTS_OVERLAY := mt7981b-cmcc-rax3000me-nousb
-  DEVICE_PACKAGES := kmod-mt7981-firmware mt7981-wo-firmware kmod-usb3
+  DEVICE_PACKAGES := kmod-mt7981-firmware mt7981-wo-firmware kmod-usb3 kmod-mt7915e
   UBINIZE_OPTS := -E 5
   BLOCKSIZE := 128k
   PAGESIZE := 2048
@@ -120,7 +120,7 @@ define Device/cmcc_xr30-emmc
   DEVICE_DTS_DIR := ../dts
   DEVICE_PACKAGES := kmod-mt7981-firmware mt7981-wo-firmware kmod-usb3 f2fsck mkf2fs
   KERNEL := kernel-bin | lzma | fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
-  KERNEL_INITRAMFS := kernel-bin | lzma | \\
+  KERNEL_INITRAMFS := kernel-bin | lzma | \\ kmod-mt7915e
 \tfit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd | pad-to 64k
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
 endef
@@ -133,7 +133,7 @@ define Device/cmcc_xr30-nand
   DEVICE_VARIANT := (U-Boot mod)
   DEVICE_DTS := mt7981b-cmcc-xr30-nand
   DEVICE_DTS_DIR := ../dts
-  DEVICE_PACKAGES := kmod-mt7981-firmware mt7981-wo-firmware kmod-usb3
+  DEVICE_PACKAGES := kmod-mt7981-firmware mt7981-wo-firmware kmod-usb3 kmod-mt7915e
   UBINIZE_OPTS := -E 5
   BLOCKSIZE := 128k
   PAGESIZE := 2048
@@ -157,7 +157,7 @@ define Device/cudy_tr3000-mod
   PAGESIZE := 2048
   KERNEL_IN_UBI := 1
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
-  DEVICE_PACKAGES := kmod-usb3 kmod-mt7981-firmware mt7981-wo-firmware
+  DEVICE_PACKAGES := kmod-usb3 kmod-mt7981-firmware mt7981-wo-firmware kmod-mt7915e
 endef
 TARGET_DEVICES += cudy_tr3000-mod
 
@@ -171,7 +171,7 @@ define Device/fzs_5gcpe-p3
   BLOCKSIZE := 128k
   PAGESIZE := 2048
   KERNEL_IN_UBI := 1
-  DEVICE_PACKAGES := kmod-mt7981-firmware mt7981-wo-firmware kmod-usb3
+  DEVICE_PACKAGES := kmod-mt7981-firmware mt7981-wo-firmware kmod-usb3 kmod-mt7915e
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
 endef
 TARGET_DEVICES += fzs_5gcpe-p3
@@ -245,7 +245,7 @@ define Device/jdcloud_re-cs-05
   DEVICE_MODEL := AX6000 Pro
   DEVICE_DTS := mt7986a-jdcloud-re-cs-05
   DEVICE_DTS_DIR := ../dts
-  DEVICE_PACKAGES := e2fsprogs f2fsck mkf2fs kmod-mt7986-firmware mt7986-wo-firmware
+  DEVICE_PACKAGES := e2fsprogs f2fsck mkf2fs kmod-mt7986-firmware mt7986-wo-firmware kmod-mt7915e
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
 endef
 TARGET_DEVICES += jdcloud_re-cs-05
@@ -269,7 +269,7 @@ define Device/tplink_tl-7dr7299-v1
 \tfit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd | pad-to 64k
   IMAGE/sysupgrade.itb := append-kernel | \\
 \tfit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb external-with-rootfs | append-metadata
-  DEVICE_PACKAGES := kmod-mt7992-firmware mt7988-wo-firmware kmod-sfp kmod-usb3
+  DEVICE_PACKAGES := kmod-mt7992-firmware mt7988-wo-firmware kmod-sfp kmod-usb3 kmod-mt7996e
   KERNEL_LOADADDR := 0x48000000
 endef
 TARGET_DEVICES += tplink_tl-7dr7299-v1
