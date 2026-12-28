@@ -57,11 +57,11 @@ define Device/clx_s20l
   DEVICE_DTS_DIR := ../dts
   DEVICE_DTS_LOADADDR := 0x47000000
   DEVICE_PACKAGES := e2fsprogs f2fsck mkf2fs kmod-usb3 \\
-\tkmod-mt7986-firmware mt7986-wo-firmware
+\tkmod-mt7986-firmware mt7986-wo-firmware kmod-mt7915e
   IMAGES := sysupgrade.bin
   KERNEL := kernel-bin | lzma | \\
 \tfit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
-  KERNEL_INITRAMFS := kernel-bin | lzma | \\ kmod-mt7915e
+  KERNEL_INITRAMFS := kernel-bin | lzma | \\
 \tfit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd | pad-to 64k
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
 endef
@@ -118,9 +118,9 @@ define Device/cmcc_xr30-emmc
   DEVICE_MODEL := XR30 (eMMC version)
   DEVICE_DTS := mt7981b-cmcc-xr30-emmc
   DEVICE_DTS_DIR := ../dts
-  DEVICE_PACKAGES := kmod-mt7981-firmware mt7981-wo-firmware kmod-usb3 f2fsck mkf2fs
+  DEVICE_PACKAGES := kmod-mt7981-firmware mt7981-wo-firmware kmod-usb3 f2fsck mkf2fs kmod-mt7915e
   KERNEL := kernel-bin | lzma | fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
-  KERNEL_INITRAMFS := kernel-bin | lzma | \\ kmod-mt7915e
+  KERNEL_INITRAMFS := kernel-bin | lzma | \\
 \tfit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd | pad-to 64k
   IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
 endef
